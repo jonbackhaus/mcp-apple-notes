@@ -53,15 +53,18 @@ export class Indexer {
     }
   }
 
-  /** Refuse to replace a real model's embeddings just because that model failed to load. */
-  private assertKeepsSemanticEmbeddings(): void {
+  /**
+   * Refuse to replace a real model's embeddings just because that model failed
+   * to load. Looks at the whole index, or only at note `id` when given.
+   */
+  private assertKeepsSemanticEmbeddings(id?: string): void {
     if (!this.embeddings.isFallback) return;
-    const indexModel = this.repo.findSemanticModel();
+    const indexModel = this.repo.findSemanticModel(id);
     if (!indexModel) return;
     throw new Error(
       `Reindex refused: the index holds embeddings from ${indexModel}, but the embedding model ` +
         `failed to load and reindexing would overwrite them with lexical hashing (${this.embeddings.id}). ` +
-        "The index was not changed. Fix the model (the startup log has the load error) and restart, " +
+        "Those embeddings were kept. Fix the model (the startup log has the load error) and restart, " +
         "or set EMBEDDINGS_PROVIDER=hash to switch to hashing on purpose.",
     );
   }
@@ -140,11 +143,11 @@ export class Indexer {
         for (let j = 0; j < chunk.length; j++) {
           const item = chunk[j]!;
           const vector = vectors[j]!;
-          this.repo.upsert({
-            ...item.base,
-            embedding: vector,
-            embeddingModel: this.embeddings.id,
-          });
+          this.repo.upsert(
+            { ...item.base, embedding: vector, embeddingModel: this.embeddings.id },
+            // Another process may have stored real embeddings since the first check.
+            () => this.assertKeepsSemanticEmbeddings(item.base.id),
+          );
           if (item.isNew) added += 1;
           else updated += 1;
         }

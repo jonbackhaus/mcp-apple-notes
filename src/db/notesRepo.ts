@@ -74,9 +74,14 @@ export class NotesRepo {
     this.generationValue += 1;
   }
 
-  upsert(note: NoteUpsert): void {
+  /**
+   * Write a note and its tags. `beforeWrite` runs once the write lock is held,
+   * so what it reads cannot change before the write; throwing cancels it.
+   */
+  upsert(note: NoteUpsert, beforeWrite?: () => void): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      beforeWrite?.();
       this.writeNote(note);
       this.db.prepare("DELETE FROM note_tags WHERE note_id = ?").run(note.id);
       const insertTag = this.db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
@@ -249,14 +254,16 @@ export class NotesRepo {
     return rows.map((r) => ({ id: r.id, vector: blobToVector(r.embedding) }));
   }
 
-  /** Model id of some stored non-hashing embedding, or undefined if there are none. */
-  findSemanticModel(): string | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT embedding_model AS model FROM notes
-         WHERE embedding IS NOT NULL AND embedding_model NOT LIKE 'hash-%' LIMIT 1`,
-      )
-      .get() as unknown as { model: string } | undefined;
+  /**
+   * Model id of some stored non-hashing embedding (only that of note `id`, when
+   * given), or undefined if there is none.
+   */
+  findSemanticModel(id?: string): string | undefined {
+    const sql = `SELECT embedding_model AS model FROM notes
+       WHERE embedding IS NOT NULL AND embedding_model NOT LIKE 'hash-%'`;
+    const row = (id === undefined
+      ? this.db.prepare(`${sql} LIMIT 1`).get()
+      : this.db.prepare(`${sql} AND id = ?`).get(id)) as unknown as { model: string } | undefined;
     return row?.model;
   }
 
