@@ -22,3 +22,7 @@ data/
 .dolt/
 .beads-credential-key
 .beads/proxieddb/
+.beads.gate.lock
+
+# Local MCP config (machine-specific paths)
+.mcp.json
