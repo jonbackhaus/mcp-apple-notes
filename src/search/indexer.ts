@@ -117,42 +117,50 @@ export class Indexer {
 
     let added = 0;
     let updated = 0;
-    for (let i = 0; i < pending.length; i += EMBED_CHUNK) {
-      const chunk = pending.slice(i, i + EMBED_CHUNK);
-      const vectors = await this.embeddings.embed(chunk.map((p) => p.embedText));
-      for (let j = 0; j < chunk.length; j++) {
-        const item = chunk[j]!;
-        const vector = vectors[j]!;
-        this.repo.upsert({
-          ...item.base,
-          embedding: vector,
-          embeddingModel: this.embeddings.id,
-        });
-        this.vectors.set(item.base.id, vector);
-        if (item.isNew) added += 1;
-        else updated += 1;
-      }
-      if (pending.length > EMBED_CHUNK) {
-        logger.info("Embedding progress", {
-          done: Math.min(i + EMBED_CHUNK, pending.length),
-          total: pending.length,
-        });
-      }
-    }
-
-    // Remove notes that vanished from the source — only on a full pull, since a
-    // limited/incremental pull does not observe the entire corpus.
     let removed = 0;
-    if (full && limit === 0) {
-      const toRemove = [...existing.keys()].filter((id) => !seen.has(id));
-      if (toRemove.length > 0) {
-        removed = this.repo.deleteByIds(toRemove);
-        for (const id of toRemove) this.vectors.delete(id);
+    try {
+      for (let i = 0; i < pending.length; i += EMBED_CHUNK) {
+        const chunk = pending.slice(i, i + EMBED_CHUNK);
+        const vectors = await this.embeddings.embed(chunk.map((p) => p.embedText));
+        for (let j = 0; j < chunk.length; j++) {
+          const item = chunk[j]!;
+          const vector = vectors[j]!;
+          this.repo.upsert({
+            ...item.base,
+            embedding: vector,
+            embeddingModel: this.embeddings.id,
+          });
+          if (item.isNew) added += 1;
+          else updated += 1;
+        }
+        if (pending.length > EMBED_CHUNK) {
+          logger.info("Embedding progress", {
+            done: Math.min(i + EMBED_CHUNK, pending.length),
+            total: pending.length,
+          });
+        }
       }
+
+      // Remove notes that vanished from the source — only on a full pull, since a
+      // limited/incremental pull does not observe the entire corpus.
+      if (full && limit === 0) {
+        const toRemove = [...existing.keys()].filter((id) => !seen.has(id));
+        if (toRemove.length > 0) {
+          removed = this.repo.deleteByIds(toRemove);
+        }
+      }
+    } catch (err) {
+      // Chunks already upserted must still be searchable; never mask the original error.
+      try {
+        this.loadVectors();
+      } catch {
+        // ignore: the embed/prune failure is the error worth reporting
+      }
+      throw err;
     }
 
-    // Ensure the vector store reflects exactly the current-model embeddings
-    // (covers model switches and any drift).
+    // The store is populated only here, from SQLite, so it reflects exactly the
+    // current-model embeddings (covers model switches, pruning and any drift).
     this.loadVectors();
 
     this.repo.metaSet("last_reindex", now);

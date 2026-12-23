@@ -72,3 +72,37 @@ test("loadVectors warns when the index was built with a different model", async 
   assert.ok(warning);
   assert.ok(warning.includes(services.embeddings.id) && warning.includes(other.id));
 });
+
+test("reindex populates the vector store once, via a single load", async (t) => {
+  const { services } = await buildTestServices();
+  const setSpy = t.mock.method(services.vectors, "set");
+  const deleteSpy = t.mock.method(services.vectors, "delete");
+  await services.indexer.reindex({ full: true });
+  // load() calls set() once per vector; the loop must add no extra writes.
+  assert.equal(setSpy.mock.callCount(), 4);
+  assert.equal(deleteSpy.mock.callCount(), 0);
+  assert.equal(services.vectors.size, 4);
+});
+
+test("reindex keeps already-upserted chunks searchable when embedding fails midway", async (t) => {
+  // 257 notes span two embed chunks (256 + 1).
+  const notes = Array.from({ length: 257 }, (_, i) => ({
+    ...sampleNotes()[0]!,
+    id: `bulk-${i}`,
+    title: `Note ${i}`,
+  }));
+  const { services } = await buildTestServices(notes);
+  const embeddings = (
+    services.indexer as unknown as { embeddings: HashingEmbeddingProvider }
+  ).embeddings;
+  const real = embeddings.embed.bind(embeddings);
+  let calls = 0;
+  t.mock.method(embeddings, "embed", async (texts: string[]) => {
+    calls += 1;
+    if (calls === 2) throw new Error("boom");
+    return real(texts);
+  });
+  await assert.rejects(services.indexer.reindex(), /boom/);
+  assert.equal(services.repo.count(), 256);
+  assert.equal(services.vectors.size, 256);
+});
