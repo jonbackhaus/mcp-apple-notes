@@ -27,8 +27,7 @@ test("incremental reindex skips unchanged notes", async () => {
 test("changed note is re-embedded on next reindex", async () => {
   const { services, source } = await buildTestServices();
   await services.indexer.reindex();
-  source.notes[0]!.text =
-    "Completely different content about astronomy telescopes";
+  source.notes[0]!.text = "Completely different content about astronomy telescopes";
   source.notes[0]!.modifiedAt = "2024-06-01T00:00:00.000Z";
   const stats = await services.indexer.reindex();
   assert.equal(stats.updated, 1);
@@ -62,24 +61,16 @@ test("loadVectors warns when the index was built with a different model", async 
     output.push(chunk);
     return true;
   });
-  const isWarning = (line: string) =>
-    line.includes("Semantic search will return no results");
+  const isWarning = (line: string) => line.includes("Semantic search will return no results");
 
   services.indexer.loadVectors();
   assert.equal(output.some(isWarning), false);
 
   const other = new HashingEmbeddingProvider(128);
-  new Indexer(
-    source,
-    services.repo,
-    other,
-    new VectorStore(other.dimensions),
-  ).loadVectors();
+  new Indexer(source, services.repo, other, new VectorStore(other.dimensions)).loadVectors();
   const warning = output.find(isWarning);
   assert.ok(warning);
-  assert.ok(
-    warning.includes(services.embeddings.id) && warning.includes(other.id),
-  );
+  assert.ok(warning.includes(services.embeddings.id) && warning.includes(other.id));
 });
 
 test("reindex populates the vector store once, via a single load", async (t) => {

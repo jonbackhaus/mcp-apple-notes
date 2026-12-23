@@ -2,12 +2,7 @@ import type { EmbeddingProvider } from "../embeddings/index.js";
 import { logger } from "../logger.js";
 import type { NotesRepo, NoteUpsert } from "../db/notesRepo.js";
 import type { NotesSource } from "../notes/source.js";
-import {
-  contentHash,
-  extractTags,
-  makeSnippet,
-  toPlainText,
-} from "../notes/text.js";
+import { contentHash, extractTags, makeSnippet, toPlainText } from "../notes/text.js";
 import type { ReindexStats } from "../types.js";
 import type { VectorStore } from "./vectorStore.js";
 
@@ -126,9 +121,7 @@ export class Indexer {
     try {
       for (let i = 0; i < pending.length; i += EMBED_CHUNK) {
         const chunk = pending.slice(i, i + EMBED_CHUNK);
-        const vectors = await this.embeddings.embed(
-          chunk.map((p) => p.embedText),
-        );
+        const vectors = await this.embeddings.embed(chunk.map((p) => p.embedText));
         for (let j = 0; j < chunk.length; j++) {
           const item = chunk[j]!;
           const vector = vectors[j]!;
