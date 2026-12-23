@@ -71,6 +71,10 @@ The Graphify review is the only PR check. It can take a minute to appear and up
 to about 25 to finish. Wait for it and read its result before merging; "neutral"
 can mean it never finished (comment `@graphify review` to re-run it).
 
+Entire (`entire[bot]`) adds a link to the PR's Trail to each PR description, e.g.
+https://entire.com/gh/jonbackhaus/-/trails/7/changes/mcp-apple-notes/5 for PR #5.
+Keep that block (`entire-trail-link-start` to `-end`) when editing a description.
+
 ## Architecture Overview
 
 _Add a brief overview of your project architecture_
