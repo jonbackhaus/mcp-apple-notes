@@ -27,18 +27,32 @@ function errorResult(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
+const inFlight = new Set<Promise<unknown>>();
+
+/** Resolves once every tool call currently running has produced its result. */
+export async function settleInFlight(): Promise<void> {
+  while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+  // Let the transport flush the last reply before the caller closes it.
+  await new Promise((r) => setImmediate(r));
+}
+
 /** Wrap a tool handler so thrown errors become clean MCP error results. */
 function guard<T>(
   handler: (args: T) => Promise<CallToolResult> | CallToolResult,
 ): (args: T) => Promise<CallToolResult> {
-  return async (args: T) => {
-    try {
-      return await handler(args);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      logger.error("Tool handler failed", { message });
-      return errorResult(message);
-    }
+  return (args: T) => {
+    const run = (async () => {
+      try {
+        return await handler(args);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error("Tool handler failed", { message });
+        return errorResult(message);
+      }
+    })();
+    inFlight.add(run);
+    void run.finally(() => inFlight.delete(run));
+    return run;
   };
 }
 

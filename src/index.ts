@@ -5,11 +5,11 @@ import { openDatabase } from "./db/database.js";
 import { NotesRepo } from "./db/notesRepo.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 import { logger } from "./logger.js";
-import { AppleNotesSource } from "./notes/appleNotes.js";
+import { AppleNotesSource, killRunningOsascript } from "./notes/appleNotes.js";
 import { Indexer } from "./search/indexer.js";
 import { SearchService } from "./search/searchService.js";
 import { VectorStore } from "./search/vectorStore.js";
-import { createMcpServer, type AppServices } from "./server.js";
+import { createMcpServer, settleInFlight, type AppServices } from "./server.js";
 
 /** Wire up all runtime services against the real Apple Notes source. */
 export async function buildServices(config: AppConfig): Promise<AppServices> {
@@ -55,14 +55,27 @@ async function runServer(config: AppConfig): Promise<void> {
   // Idempotent. Releases the ONNX session, then lets the event loop drain
   // rather than calling process.exit(): onnxruntime-node aborts with
   // "mutex lock failed" when process.exit() runs its native teardown.
-  const shutdown = (): Promise<void> => {
+  // `abort` (signals) cancels in-flight work at once. Without it (client closed
+  // stdin) running tool calls get to finish and reply first.
+  const shutdown = (abort = true): Promise<void> => {
     stopping = true;
+    if (abort) killRunningOsascript();
     shutdownPromise ??= (async () => {
-      const force = setTimeout(() => process.exit(process.exitCode ?? 0), SHUTDOWN_GRACE_MS);
+      // Last resort if draining stalls. process.exit() runs native teardown,
+      // which is what aborts onnxruntime, so kill children and then die by
+      // signal (default handling) instead.
+      const force = setTimeout(() => {
+        killRunningOsascript();
+        setTimeout(() => {
+          process.removeAllListeners("SIGTERM");
+          process.kill(process.pid, "SIGTERM");
+        }, 2_000).unref();
+      }, SHUTDOWN_GRACE_MS);
       force.unref();
       try {
         // A signal can arrive while services are still being built.
         const services = await starting.catch(() => undefined);
+        await settleInFlight();
         await server?.close();
         await services?.embeddings.dispose();
       } catch (err) {
@@ -73,10 +86,10 @@ async function runServer(config: AppConfig): Promise<void> {
   };
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => void shutdown());
+    process.once(signal, () => void shutdown(true));
   }
   // The client closing stdin ends the session; the SDK transport does not watch for it.
-  process.stdin.once("end", () => void shutdown());
+  process.stdin.once("end", () => void shutdown(false));
 
   try {
     const services = await starting;
@@ -93,7 +106,7 @@ async function runServer(config: AppConfig): Promise<void> {
     if (stopping) return shutdown();
 
     server = createMcpServer(services);
-    server.server.onclose = () => void shutdown();
+    server.server.onclose = () => void shutdown(false);
     await server.connect(new StdioServerTransport());
     logger.info("apple-notes MCP server ready on stdio", {
       notes: services.repo.count(),

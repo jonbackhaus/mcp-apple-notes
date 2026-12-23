@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { logger } from "../logger.js";
 import type { RawNote } from "../types.js";
 import type { FetchOptions, NotesSource } from "./source.js";
@@ -98,6 +98,13 @@ function run(argv) {
 }
 `;
 
+const running = new Set<ChildProcess>();
+
+/** Kill any osascript children still running so a pending read cannot keep the process alive. */
+export function killRunningOsascript(): void {
+  for (const child of running) child.kill("SIGKILL");
+}
+
 /** Error thrown when macOS denies Automation access to the Notes app. */
 export class NotesPermissionError extends Error {
   constructor(message: string) {
@@ -166,11 +173,12 @@ export class AppleNotesSource implements NotesSource {
 
   private runOsascript(limit: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      execFile(
+      const child = execFile(
         "osascript",
         ["-l", "JavaScript", "-e", JXA_SCRIPT, limit],
         { timeout: this.timeoutMs, maxBuffer: 512 * 1024 * 1024 },
         (error, stdout, stderr) => {
+          running.delete(child);
           if (error) {
             (error as Error & { stderr?: string }).stderr = stderr;
             reject(error);
@@ -179,6 +187,7 @@ export class AppleNotesSource implements NotesSource {
           resolve(stdout);
         },
       );
+      running.add(child);
     });
   }
 

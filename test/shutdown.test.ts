@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -60,19 +60,30 @@ test("dispose before any model load is a no-op", async () => {
   await new HashingEmbeddingProvider().dispose();
 });
 
-function runServer(): Promise<{
+function runServer(
+  opts: { stub?: string; indexOnStart?: boolean; ready?: string } = {},
+): Promise<{
   child: ReturnType<typeof spawn>;
   stdout: () => string;
   stderr: () => string;
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }> {
   const dir = mkdtempSync(join(tmpdir(), "notes-shutdown-"));
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (opts.stub) {
+    // Stub osascript first on PATH so no real Notes app is touched.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "osascript"), `#!/bin/sh\n${opts.stub}\n`);
+    chmodSync(join(bin, "osascript"), 0o755);
+    env.PATH = `${bin}:${process.env.PATH}`;
+  }
   const child = spawn(process.execPath, [join(import.meta.dirname, "../src/index.js")], {
     env: {
-      ...process.env,
+      ...env,
       EMBEDDINGS_PROVIDER: "hash",
       APPLE_NOTES_MCP_DB: join(dir, "index.db"),
-      APPLE_NOTES_MCP_INDEX_ON_START: "0",
+      APPLE_NOTES_MCP_INDEX_ON_START: opts.indexOnStart ? "1" : "0",
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -86,7 +97,7 @@ function runServer(): Promise<{
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`server never became ready: ${err}`)), 15_000);
     const poll = setInterval(() => {
-      if (err.includes("ready on stdio")) {
+      if (err.includes(opts.ready ?? "ready on stdio")) {
         clearTimeout(timer);
         clearInterval(poll);
         resolve({ child, stdout: () => out, stderr: () => err, exited });
@@ -106,3 +117,45 @@ for (const how of ["SIGINT", "SIGTERM", "stdin close"] as const) {
     assert.equal(s.stdout(), "", "stdout is reserved for MCP JSON-RPC");
   });
 }
+
+test("SIGTERM during a slow osascript read kills it and exits 0 well inside the grace period", async () => {
+  const s = await runServer({
+    stub: "exec sleep 25",
+    indexOnStart: true,
+    ready: "Reading notes from Apple Notes via osascript",
+  });
+  const started = Date.now();
+  s.child.kill("SIGTERM");
+  const { code, signal } = await s.exited;
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+  assert.ok(Date.now() - started < 8_000, "must not fall through to the 10s fallback");
+  assert.equal(s.stdout(), "");
+});
+
+test("closing stdin lets an in-flight reindex_notes call finish and reply", async () => {
+  const s = await runServer({ stub: "sleep 1; echo '[]'" });
+  const send = (m: object) => s.child.stdin!.write(`${JSON.stringify(m)}\n`);
+  send({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+  });
+  send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "reindex_notes", arguments: {} } });
+  await new Promise((r) => setTimeout(r, 300));
+  s.child.stdin!.end();
+  const { code, signal } = await s.exited;
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+  const reply = s
+    .stdout()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+    .find((m) => m.id === 2);
+  assert.ok(reply, "the in-flight call must get its reply");
+  assert.notEqual(reply.result?.isError, true, JSON.stringify(reply));
+  assert.doesNotMatch(s.stderr(), /disposed/);
+});
