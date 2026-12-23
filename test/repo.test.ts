@@ -162,3 +162,17 @@ test("interrupted backfill rolls back and is retried on next open", () => {
   assert.deepEqual(tagRows(db, "a"), ["x"]);
   db.close();
 });
+
+test("opening an already-backfilled database succeeds while another connection holds the write lock", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-bf-")), "locked.db");
+  openDatabase(path).close();
+  const writer = new DatabaseSync(path);
+  writer.exec("BEGIN IMMEDIATE");
+  try {
+    const db = openDatabase(path);
+    db.close();
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});

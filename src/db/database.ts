@@ -81,10 +81,13 @@ export function normalizeTags(tags: string[]): string[] {
  * backfill rolls back and is retried on the next open.
  */
 function backfillNoteTags(db: DatabaseSync): void {
+  const isDone = () => db.prepare("SELECT 1 FROM meta WHERE key = ?").get(NOTE_TAGS_BACKFILL_KEY);
+  // Fast path: no write lock when already backfilled, so opening never
+  // contends with another process that is writing.
+  if (isDone()) return;
   db.exec("BEGIN IMMEDIATE");
   try {
-    const done = db.prepare("SELECT 1 FROM meta WHERE key = ?").get(NOTE_TAGS_BACKFILL_KEY);
-    if (!done) {
+    if (!isDone()) {
       const insert = db.prepare("INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?, ?)");
       const rows = db.prepare("SELECT id, tags FROM notes").all() as unknown as Array<{
         id: string;
