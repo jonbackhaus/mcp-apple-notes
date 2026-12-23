@@ -50,9 +50,9 @@ export class SearchService {
     if (wanted.length === 0) return [];
 
     const scored: SearchResult[] = [];
-    for (const note of this.repo.allResults()) {
-      const noteTags = new Set(note.tags.map((t) => t.toLowerCase()));
-      const matched = wanted.filter((t) => noteTags.has(t));
+    for (const { note, matched: found } of this.repo.findByTags([...new Set(wanted)])) {
+      // Repeated query tags count each time, as before.
+      const matched = wanted.filter((t) => found.has(t));
       const ok = match === "all" ? matched.length === wanted.length : matched.length > 0;
       if (ok) {
         scored.push({ ...note, score: Number((matched.length / wanted.length).toFixed(4)) });

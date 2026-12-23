@@ -87,3 +87,92 @@ test("meta get/set persists values", () => {
   repo.metaSet("k", "v2");
   assert.equal(repo.metaGet("k"), "v2");
 });
+
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+function tagRows(db: DatabaseSync, id: string): string[] {
+  return (
+    db.prepare("SELECT tag FROM note_tags WHERE note_id = ? ORDER BY tag").all(id) as Array<{
+      tag: string;
+    }>
+  ).map((r) => r.tag);
+}
+
+test("upsert replaces tag rows and delete removes them", () => {
+  const db = openDatabase(":memory:");
+  const repo = new NotesRepo(db);
+  repo.upsert(upsert({ id: "a", tags: ["Work", "work", "Éa"] }));
+  assert.deepEqual(tagRows(db, "a"), ["work", "éa"]);
+  repo.upsert(upsert({ id: "a", tags: ["home"] }));
+  assert.deepEqual(tagRows(db, "a"), ["home"]);
+  repo.deleteByIds(["a"]);
+  assert.deepEqual(tagRows(db, "a"), []);
+});
+
+test("failed upsert rolls back note and tag rows", () => {
+  const db = openDatabase(":memory:");
+  const repo = new NotesRepo(db);
+  repo.upsert(upsert({ id: "a", tags: ["old"] }));
+  const g = repo.generation;
+  assert.throws(() => repo.upsert(upsert({ id: "a", tags: ["new"], title: null as never })));
+  assert.deepEqual(tagRows(db, "a"), ["old"]);
+  assert.equal(repo.getStoredNote("a")!.title, "Title");
+  assert.equal(repo.generation, g);
+});
+
+test("opening a pre-note_tags database backfills once, tolerating bad JSON", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-bf-")), "legacy.db");
+  const first = openDatabase(path);
+  const ins = first.prepare("INSERT INTO notes (id, tags) VALUES (?, ?)");
+  ins.run("a", JSON.stringify(["Work", "ÉCOLE"]));
+  ins.run("bad", "{not json");
+  ins.run("obj", '{"x":1}');
+  // Simulate a legacy db: no note_tags table or marker.
+  first.exec("DROP TABLE note_tags; DELETE FROM meta WHERE key = 'note_tags_backfilled'");
+  first.close();
+
+  const second = openDatabase(path);
+  assert.deepEqual(tagRows(second, "a"), ["work", "école"]);
+  assert.deepEqual(tagRows(second, "bad"), []);
+  // Marker set: a later open must not re-add rows removed since.
+  second.exec("DELETE FROM note_tags");
+  second.close();
+  const third = openDatabase(path);
+  assert.deepEqual(tagRows(third, "a"), []);
+  third.close();
+});
+
+test("interrupted backfill rolls back and is retried on next open", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-bf-")), "legacy.db");
+  const first = openDatabase(path);
+  first.prepare("INSERT INTO notes (id, tags) VALUES (?, ?)").run("a", '["x"]');
+  first.exec("DROP TABLE note_tags; DELETE FROM meta WHERE key = 'note_tags_backfilled'");
+  // A pre-existing marker row makes the backfill's final insert fail midway.
+  first.exec("CREATE TRIGGER boom BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'boom'); END");
+  first.close();
+  assert.throws(() => openDatabase(path));
+
+  const raw = new DatabaseSync(path);
+  raw.exec("DROP TRIGGER boom");
+  raw.close();
+  const db = openDatabase(path);
+  assert.deepEqual(tagRows(db, "a"), ["x"]);
+  db.close();
+});
+
+test("opening an already-backfilled database succeeds while another connection holds the write lock", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-bf-")), "locked.db");
+  openDatabase(path).close();
+  const writer = new DatabaseSync(path);
+  writer.exec("BEGIN IMMEDIATE");
+  try {
+    const db = openDatabase(path);
+    db.close();
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});

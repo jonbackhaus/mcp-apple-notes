@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { blobToVector, vectorToBlob } from "./database.js";
+import { blobToVector, normalizeTags, parseTags, vectorToBlob } from "./database.js";
 import type { SearchResult, StoredNote } from "../types.js";
 
 /** A note ready to be written to the index (post-processing). */
@@ -43,15 +43,6 @@ interface NoteRow {
   indexed_at: string | null;
 }
 
-function parseTags(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
 function rowToResult(row: NoteRow): SearchResult {
   return {
     id: row.id,
@@ -84,6 +75,21 @@ export class NotesRepo {
   }
 
   upsert(note: NoteUpsert): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.writeNote(note);
+      this.db.prepare("DELETE FROM note_tags WHERE note_id = ?").run(note.id);
+      const insertTag = this.db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
+      for (const tag of normalizeTags(note.tags)) insertTag.run(note.id, tag);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    this.touch();
+  }
+
+  private writeNote(note: NoteUpsert): void {
     const stmt = this.db.prepare(`
       INSERT INTO notes (
         id, title, text, folder, account, created_at, modified_at,
@@ -123,7 +129,34 @@ export class NotesRepo {
       $embedding_dims: note.embedding ? note.embedding.length : null,
       $indexed_at: note.indexedAt,
     });
-    this.touch();
+  }
+
+  /**
+   * Notes carrying any of the given (already lowercased) tags, via the
+   * note_tags index. Each entry lists which of the given tags it matched.
+   * Entries are in table (rowid) order, matching a full scan of `notes`.
+   */
+  findByTags(tags: string[]): Array<{ note: SearchResult; matched: Set<string> }> {
+    if (tags.length === 0) return [];
+    // json_each takes the tags as one bound value, avoiding SQL variable limits.
+    const rows = this.db
+      .prepare(
+        `SELECT n.rowid AS rid, n.id, n.title, n.folder, n.account, n.created_at,
+                n.modified_at, n.tags, n.snippet, t.tag AS matched_tag
+         FROM note_tags t JOIN notes n ON n.id = t.note_id
+         WHERE t.tag IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(tags)) as unknown as Array<NoteRow & { rid: number; matched_tag: string }>;
+    const byId = new Map<string, { rid: number; note: SearchResult; matched: Set<string> }>();
+    for (const row of rows) {
+      let entry = byId.get(row.id);
+      if (!entry) {
+        entry = { rid: Number(row.rid), note: rowToResult(row), matched: new Set() };
+        byId.set(row.id, entry);
+      }
+      entry.matched.add(row.matched_tag);
+    }
+    return [...byId.values()].sort((a, b) => a.rid - b.rid);
   }
 
   deleteByIds(ids: string[]): number {
