@@ -15,6 +15,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   applySchema(db);
+  backfillNoteTags(db);
   return db;
 }
 
@@ -46,7 +47,59 @@ function applySchema(db: DatabaseSync): void {
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    -- Normalized (lowercased) tags for index-backed tag search. notes.tags
+    -- JSON remains the read model.
+    CREATE TABLE IF NOT EXISTS note_tags (
+      note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+      tag     TEXT NOT NULL,
+      PRIMARY KEY (note_id, tag)
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
   `);
+}
+
+const NOTE_TAGS_BACKFILL_KEY = "note_tags_backfilled";
+
+export function parseTags(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Lowercase with JS semantics (SQLite LOWER is ASCII-only) and de-duplicate. */
+export function normalizeTags(tags: string[]): string[] {
+  return [...new Set(tags.map((t) => t.toLowerCase()))];
+}
+
+/**
+ * Populates note_tags from notes.tags for databases that predate the table.
+ * The marker is written in the same transaction as the rows, so an interrupted
+ * backfill rolls back and is retried on the next open.
+ */
+function backfillNoteTags(db: DatabaseSync): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const done = db.prepare("SELECT 1 FROM meta WHERE key = ?").get(NOTE_TAGS_BACKFILL_KEY);
+    if (!done) {
+      const insert = db.prepare("INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?, ?)");
+      const rows = db.prepare("SELECT id, tags FROM notes").all() as unknown as Array<{
+        id: string;
+        tags: string;
+      }>;
+      for (const row of rows) {
+        for (const tag of normalizeTags(parseTags(row.tags))) insert.run(row.id, tag);
+      }
+      db.prepare("INSERT INTO meta (key, value) VALUES (?, '1')").run(NOTE_TAGS_BACKFILL_KEY);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }
 
 /** Serialize a Float32Array to a Buffer for BLOB storage. */
