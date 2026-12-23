@@ -27,7 +27,8 @@ test("incremental reindex skips unchanged notes", async () => {
 test("changed note is re-embedded on next reindex", async () => {
   const { services, source } = await buildTestServices();
   await services.indexer.reindex();
-  source.notes[0]!.text = "Completely different content about astronomy telescopes";
+  source.notes[0]!.text =
+    "Completely different content about astronomy telescopes";
   source.notes[0]!.modifiedAt = "2024-06-01T00:00:00.000Z";
   const stats = await services.indexer.reindex();
   assert.equal(stats.updated, 1);
@@ -61,14 +62,56 @@ test("loadVectors warns when the index was built with a different model", async 
     output.push(chunk);
     return true;
   });
-  const isWarning = (line: string) => line.includes("Semantic search will return no results");
+  const isWarning = (line: string) =>
+    line.includes("Semantic search will return no results");
 
   services.indexer.loadVectors();
   assert.equal(output.some(isWarning), false);
 
   const other = new HashingEmbeddingProvider(128);
-  new Indexer(source, services.repo, other, new VectorStore(other.dimensions)).loadVectors();
+  new Indexer(
+    source,
+    services.repo,
+    other,
+    new VectorStore(other.dimensions),
+  ).loadVectors();
   const warning = output.find(isWarning);
   assert.ok(warning);
-  assert.ok(warning.includes(services.embeddings.id) && warning.includes(other.id));
+  assert.ok(
+    warning.includes(services.embeddings.id) && warning.includes(other.id),
+  );
+});
+
+test("reindex populates the vector store once, via a single load", async (t) => {
+  const { services } = await buildTestServices();
+  const setSpy = t.mock.method(services.vectors, "set");
+  const deleteSpy = t.mock.method(services.vectors, "delete");
+  await services.indexer.reindex({ full: true });
+  // load() calls set() once per vector; the loop must add no extra writes.
+  assert.equal(setSpy.mock.callCount(), 4);
+  assert.equal(deleteSpy.mock.callCount(), 0);
+  assert.equal(services.vectors.size, 4);
+});
+
+test("reindex keeps already-upserted chunks searchable when embedding fails midway", async (t) => {
+  // 257 notes span two embed chunks (256 + 1).
+  const notes = Array.from({ length: 257 }, (_, i) => ({
+    ...sampleNotes()[0]!,
+    id: `bulk-${i}`,
+    title: `Note ${i}`,
+  }));
+  const { services } = await buildTestServices(notes);
+  const embeddings = (
+    services.indexer as unknown as { embeddings: HashingEmbeddingProvider }
+  ).embeddings;
+  const real = embeddings.embed.bind(embeddings);
+  let calls = 0;
+  t.mock.method(embeddings, "embed", async (texts: string[]) => {
+    calls += 1;
+    if (calls === 2) throw new Error("boom");
+    return real(texts);
+  });
+  await assert.rejects(services.indexer.reindex(), /boom/);
+  assert.equal(services.repo.count(), 256);
+  assert.equal(services.vectors.size, 256);
 });
