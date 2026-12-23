@@ -42,7 +42,8 @@ export class Indexer {
     if (notes > 0 && this.vectors.size === 0) {
       logger.warn(
         "Semantic search will return no results: no indexed note was embedded with the active " +
-          "model. Restore the model the index was built with, or reindex to switch models.",
+          "model. Restore the model the index was built with, or set EMBEDDINGS_PROVIDER " +
+          "explicitly and reindex to switch models.",
         {
           notes,
           activeModel: this.embeddings.id,
@@ -52,7 +53,21 @@ export class Indexer {
     }
   }
 
+  /** Refuse to replace a real model's embeddings just because that model failed to load. */
+  private assertKeepsSemanticEmbeddings(): void {
+    if (!this.embeddings.isFallback) return;
+    const indexModel = this.repo.findSemanticModel();
+    if (!indexModel) return;
+    throw new Error(
+      `Reindex refused: the index holds embeddings from ${indexModel}, but the embedding model ` +
+        `failed to load and reindexing would overwrite them with lexical hashing (${this.embeddings.id}). ` +
+        "The index was not changed. Fix the model (the startup log has the load error) and restart, " +
+        "or set EMBEDDINGS_PROVIDER=hash to switch to hashing on purpose.",
+    );
+  }
+
   async reindex(options: ReindexOptions = {}): Promise<ReindexStats> {
+    this.assertKeepsSemanticEmbeddings();
     const startedAt = Date.now();
     const full = options.full ?? false;
     const limit = options.limit ?? 0;

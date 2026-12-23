@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
 import { Indexer } from "../src/search/indexer.js";
 import { VectorStore } from "../src/search/vectorStore.js";
-import { buildTestServices, sampleNotes } from "./helpers.js";
+import { buildTestServices, FakeNotesSource, sampleNotes } from "./helpers.js";
 
 test("initial reindex adds every note and builds vectors", async () => {
   const { services } = await buildTestServices();
@@ -105,4 +105,45 @@ test("reindex keeps already-upserted chunks searchable when embedding fails midw
   await assert.rejects(services.indexer.reindex(), /boom/);
   assert.equal(services.repo.count(), 256);
   assert.equal(services.vectors.size, 256);
+});
+
+/** Index the sample notes with a stand-in for a real model, then return an indexer on `next`. */
+async function reindexerAfterRealModel(next: HashingEmbeddingProvider) {
+  const { services, source } = await buildTestServices();
+  const real = new HashingEmbeddingProvider(384);
+  Object.defineProperty(real, "id", { value: "transformers:test" });
+  await new Indexer(source, services.repo, real, new VectorStore(384)).reindex();
+  const indexer = new Indexer(source, services.repo, next, new VectorStore(next.dimensions));
+  return { indexer, repo: services.repo, source };
+}
+
+test("fallback hashing refuses to reindex over a real model's embeddings", async (t) => {
+  const { indexer, repo, source } = await reindexerAfterRealModel(
+    new HashingEmbeddingProvider(256, true),
+  );
+  source.notes[0]!.text = "changed";
+  const before = repo.allEmbeddings("transformers:test");
+  const fetchSpy = t.mock.method(source, "fetchNotes");
+  for (const full of [false, true]) {
+    await assert.rejects(indexer.reindex({ full }), /Reindex refused.*transformers:test/);
+  }
+  assert.equal(fetchSpy.mock.callCount(), 0);
+  assert.equal(before.length, 4);
+  assert.deepEqual(repo.allEmbeddings("transformers:test"), before);
+  assert.equal(repo.metaGet("embedding_model"), "transformers:test");
+});
+
+test("explicitly chosen hashing may replace a real model's embeddings", async () => {
+  const { indexer, repo } = await reindexerAfterRealModel(new HashingEmbeddingProvider(256));
+  assert.equal((await indexer.reindex()).updated, 4);
+  assert.equal(repo.allEmbeddings("hash-256").length, 4);
+});
+
+test("fallback hashing still indexes an empty or hash-only index", async () => {
+  const { services } = await buildTestServices();
+  const fallback = new HashingEmbeddingProvider(256, true);
+  const source = new FakeNotesSource(sampleNotes());
+  const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));
+  assert.equal((await indexer.reindex()).added, 4);
+  assert.equal((await indexer.reindex({ full: true })).updated, 4);
 });
