@@ -12,6 +12,11 @@ export interface EmbeddingProvider {
   init(): Promise<void>;
   /** Embed a batch of texts into L2-normalized vectors (order preserved). */
   embed(texts: string[]): Promise<Float32Array[]>;
+  /**
+   * Release native resources (e.g. the ONNX session). Idempotent; waits for
+   * in-flight work to settle first. After disposal, {@link embed} rejects.
+   */
+  dispose(): Promise<void>;
 }
 
 /** L2-normalize a vector in place and return it. Zero vectors are left as-is. */

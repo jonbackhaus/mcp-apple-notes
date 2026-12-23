@@ -31,31 +31,78 @@ async function runReindexCli(config: AppConfig, argv: string[]): Promise<void> {
     limitFlag >= 0 && argv[limitFlag + 1] ? Number.parseInt(argv[limitFlag + 1]!, 10) : 0;
 
   const services = await buildServices(config);
-  const stats = await services.indexer.reindex({ full, limit: Number.isFinite(limit) ? limit : 0 });
-  // CLI mode: stdout is not an MCP channel here, so printing the report is fine.
-  process.stdout.write(`${JSON.stringify(stats, null, 2)}\n`);
+  try {
+    const stats = await services.indexer.reindex({
+      full,
+      limit: Number.isFinite(limit) ? limit : 0,
+    });
+    // CLI mode: stdout is not an MCP channel here, so printing the report is fine.
+    process.stdout.write(`${JSON.stringify(stats, null, 2)}\n`);
+  } finally {
+    await services.embeddings.dispose();
+  }
 }
 
+/** Longest we wait for a graceful shutdown before forcing the process down. */
+const SHUTDOWN_GRACE_MS = 10_000;
+
 async function runServer(config: AppConfig): Promise<void> {
-  const services = await buildServices(config);
+  const starting = buildServices(config);
+  let server: ReturnType<typeof createMcpServer> | undefined;
+  let stopping = false;
+  let shutdownPromise: Promise<void> | undefined;
 
-  if (config.indexOnStart) {
-    try {
-      await services.indexer.reindex({ full: false });
-    } catch (err) {
-      logger.warn("Index-on-start failed; continuing with existing index", {
-        error: (err as Error).message,
-      });
-    }
+  // Idempotent. Releases the ONNX session, then lets the event loop drain
+  // rather than calling process.exit(): onnxruntime-node aborts with
+  // "mutex lock failed" when process.exit() runs its native teardown.
+  const shutdown = (): Promise<void> => {
+    stopping = true;
+    shutdownPromise ??= (async () => {
+      const force = setTimeout(() => process.exit(process.exitCode ?? 0), SHUTDOWN_GRACE_MS);
+      force.unref();
+      try {
+        // A signal can arrive while services are still being built.
+        const services = await starting.catch(() => undefined);
+        await server?.close();
+        await services?.embeddings.dispose();
+      } catch (err) {
+        logger.warn("Error during shutdown", { error: (err as Error).message });
+      }
+    })();
+    return shutdownPromise;
+  };
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => void shutdown());
   }
+  // The client closing stdin ends the session; the SDK transport does not watch for it.
+  process.stdin.once("end", () => void shutdown());
 
-  const server = createMcpServer(services);
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  logger.info("apple-notes MCP server ready on stdio", {
-    notes: services.repo.count(),
-    model: services.embeddings.id,
-  });
+  try {
+    const services = await starting;
+
+    if (config.indexOnStart && !stopping) {
+      try {
+        await services.indexer.reindex({ full: false });
+      } catch (err) {
+        logger.warn("Index-on-start failed; continuing with existing index", {
+          error: (err as Error).message,
+        });
+      }
+    }
+    if (stopping) return shutdown();
+
+    server = createMcpServer(services);
+    server.server.onclose = () => void shutdown();
+    await server.connect(new StdioServerTransport());
+    logger.info("apple-notes MCP server ready on stdio", {
+      notes: services.repo.count(),
+      model: services.embeddings.id,
+    });
+  } catch (err) {
+    await shutdown();
+    throw err;
+  }
 }
 
 async function main(): Promise<void> {
@@ -72,5 +119,6 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   logger.error("Fatal error", { error: err instanceof Error ? err.stack ?? err.message : err });
-  process.exit(1);
+  // Not process.exit(): see runServer. Services are already disposed by here.
+  process.exitCode = 1;
 });

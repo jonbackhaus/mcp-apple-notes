@@ -11,8 +11,10 @@ import { EmbeddingProvider } from "./types.js";
 export class TransformersEmbeddingProvider implements EmbeddingProvider {
   readonly id: string;
   private dims = 384;
-  private extractor: ((input: string[], opts: unknown) => Promise<TransformersTensor>) | null =
-    null;
+  private extractor: Extractor | null = null;
+  /** In-flight init/embed calls; dispose waits for these before releasing the session. */
+  private readonly inFlight = new Set<Promise<unknown>>();
+  private disposal: Promise<void> | null = null;
 
   constructor(private readonly modelName: string) {
     this.id = `transformers:${modelName}`;
@@ -22,7 +24,12 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     return this.dims;
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.track(() => this.initOnce());
+  }
+
+  private async initOnce(): Promise<void> {
+    this.assertLive();
     if (this.extractor) return;
     const mod = await importTransformers();
 
@@ -50,11 +57,16 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     logger.info("Embedding model ready", { model: this.modelName, dimensions: this.dims });
   }
 
-  async embed(texts: string[]): Promise<Float32Array[]> {
+  embed(texts: string[]): Promise<Float32Array[]> {
+    return this.track(() => this.embedOnce(texts));
+  }
+
+  private async embedOnce(texts: string[]): Promise<Float32Array[]> {
     if (!this.extractor) await this.init();
     const out: Float32Array[] = [];
     const batchSize = 16;
     for (let i = 0; i < texts.length; i += batchSize) {
+      this.assertLive();
       const batch = texts.slice(i, i + batchSize).map((t) => t || " ");
       const tensor = await this.extractor!(batch, { pooling: "mean", normalize: true });
       const rows = tensor.tolist() as number[][];
@@ -62,7 +74,38 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     }
     return out;
   }
+
+  /**
+   * Release the ONNX session. Idempotent; waits for in-flight init/embed
+   * calls (at most one batch, since embed stops at the next batch boundary)
+   * so the session is never freed underneath running inference.
+   */
+  dispose(): Promise<void> {
+    this.disposal ??= (async () => {
+      await Promise.allSettled([...this.inFlight]);
+      const extractor = this.extractor;
+      this.extractor = null;
+      await extractor?.dispose();
+    })();
+    return this.disposal;
+  }
+
+  private assertLive(): void {
+    if (this.disposal) throw new Error("Embedding provider has been disposed");
+  }
+
+  private track<T>(fn: () => Promise<T>): Promise<T> {
+    const p = fn();
+    this.inFlight.add(p);
+    const forget = () => void this.inFlight.delete(p);
+    p.then(forget, forget);
+    return p;
+  }
 }
+
+type Extractor = ((input: string[], opts: unknown) => Promise<TransformersTensor>) & {
+  dispose(): Promise<void>;
+};
 
 /** Import transformers.js and apply our config; `query` forces a separate module instance. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

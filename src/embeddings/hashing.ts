@@ -38,6 +38,10 @@ export class HashingEmbeddingProvider implements EmbeddingProvider {
     return texts.map((text) => this.embedOne(text));
   }
 
+  async dispose(): Promise<void> {
+    // Nothing to release.
+  }
+
   private embedOne(text: string): Float32Array {
     const vec = new Float32Array(this.dimensions);
     const tokens = tokenize(text);
