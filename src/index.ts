@@ -59,7 +59,12 @@ async function runServer(config: AppConfig): Promise<void> {
   // stdin) running tool calls get to finish and reply first.
   const shutdown = (abort = true): Promise<void> => {
     stopping = true;
-    if (abort) killRunningOsascript();
+    if (abort) {
+      killRunningOsascript();
+      // Makes a running reindex fail at its next embedding batch instead of
+      // holding up settleInFlight() until every note is embedded.
+      void starting.then((services) => services.embeddings.dispose()).catch(() => undefined);
+    }
     shutdownPromise ??= (async () => {
       // Last resort if draining stalls. process.exit() runs native teardown,
       // which is what aborts onnxruntime, so kill children and then die by
