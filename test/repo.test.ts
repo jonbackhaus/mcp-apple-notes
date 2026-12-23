@@ -101,6 +101,24 @@ function tagRows(db: DatabaseSync, id: string): string[] {
   ).map((r) => r.tag);
 }
 
+/** Undo what openDatabase adds for note_tags, leaving a db from before the table existed. */
+function makeLegacy(db: DatabaseSync): void {
+  db.exec(`
+    DROP TRIGGER note_tags_after_insert;
+    DROP TRIGGER note_tags_after_update;
+    DROP TABLE note_tags;
+    DELETE FROM meta WHERE key = 'note_tags_backfilled';
+  `);
+}
+
+/** Write a note the way servers from before note_tags do: the notes row only. */
+function legacyUpsert(db: DatabaseSync, id: string, tags: string[]): void {
+  db.prepare(
+    `INSERT INTO notes (id, tags) VALUES (?, ?)
+     ON CONFLICT(id) DO UPDATE SET tags = excluded.tags`,
+  ).run(id, JSON.stringify(tags));
+}
+
 test("upsert replaces tag rows and delete removes them", () => {
   const db = openDatabase(":memory:");
   const repo = new NotesRepo(db);
@@ -130,14 +148,13 @@ test("opening a pre-note_tags database backfills once, tolerating bad JSON", () 
   ins.run("a", JSON.stringify(["Work", "ÉCOLE"]));
   ins.run("bad", "{not json");
   ins.run("obj", '{"x":1}');
-  // Simulate a legacy db: no note_tags table or marker.
-  first.exec("DROP TABLE note_tags; DELETE FROM meta WHERE key = 'note_tags_backfilled'");
+  makeLegacy(first);
   first.close();
 
   const second = openDatabase(path);
   assert.deepEqual(tagRows(second, "a"), ["work", "école"]);
   assert.deepEqual(tagRows(second, "bad"), []);
-  // Marker set: a later open must not re-add rows removed since.
+  // Triggers present: a later open must not rebuild (and so not re-add these rows).
   second.exec("DELETE FROM note_tags");
   second.close();
   const third = openDatabase(path);
@@ -149,8 +166,8 @@ test("interrupted backfill rolls back and is retried on next open", () => {
   const path = join(mkdtempSync(join(tmpdir(), "notes-bf-")), "legacy.db");
   const first = openDatabase(path);
   first.prepare("INSERT INTO notes (id, tags) VALUES (?, ?)").run("a", '["x"]');
-  first.exec("DROP TABLE note_tags; DELETE FROM meta WHERE key = 'note_tags_backfilled'");
-  // A pre-existing marker row makes the backfill's final insert fail midway.
+  makeLegacy(first);
+  // Makes the final marker insert fail, after the triggers and rows are written.
   first.exec("CREATE TRIGGER boom BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'boom'); END");
   first.close();
   assert.throws(() => openDatabase(path));
@@ -175,4 +192,37 @@ test("opening an already-backfilled database succeeds while another connection h
     writer.exec("ROLLBACK");
     writer.close();
   }
+});
+
+test("a legacy connection opened before the upgrade keeps note_tags current", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-tr-")), "shared.db");
+  const setup = openDatabase(path);
+  makeLegacy(setup);
+  setup.close();
+  const legacy = new DatabaseSync(path);
+  legacyUpsert(legacy, "a", ["old", "keep"]);
+
+  const db = openDatabase(path);
+  legacyUpsert(legacy, "a", ["keep", "école"]);
+  legacyUpsert(legacy, "b", ["new", "new"]);
+  assert.deepEqual(tagRows(db, "a"), ["keep", "école"]);
+  assert.deepEqual(tagRows(db, "b"), ["new"]);
+  legacyUpsert(legacy, "b", []);
+  assert.deepEqual(tagRows(db, "b"), []);
+  legacy.close();
+  db.close();
+});
+
+test("opening a backfilled database without triggers repairs stale tag rows", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-tr-")), "stale.db");
+  const first = openDatabase(path);
+  legacyUpsert(first, "a", ["old"]);
+  first.exec("DROP TRIGGER note_tags_after_insert; DROP TRIGGER note_tags_after_update");
+  legacyUpsert(first, "a", ["new"]);
+  assert.deepEqual(tagRows(first, "a"), ["old"]);
+  first.close();
+
+  const second = openDatabase(path);
+  assert.deepEqual(tagRows(second, "a"), ["new"]);
+  second.close();
 });

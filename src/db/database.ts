@@ -15,7 +15,7 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   applySchema(db);
-  backfillNoteTags(db);
+  syncNoteTags(db);
   return db;
 }
 
@@ -76,19 +76,43 @@ export function normalizeTags(tags: string[]): string[] {
 }
 
 /**
- * Populates note_tags from notes.tags for databases that predate the table.
- * The marker is written in the same transaction as the rows, so an interrupted
- * backfill rolls back and is retried on the next open.
+ * Keep note_tags in step with notes.tags whoever writes the note, including
+ * servers still running code that predates note_tags. Tags are copied as they
+ * are: every version lowercases them before storing.
  */
-function backfillNoteTags(db: DatabaseSync): void {
-  const isDone = () => db.prepare("SELECT 1 FROM meta WHERE key = ?").get(NOTE_TAGS_BACKFILL_KEY);
-  // Fast path: no write lock when already backfilled, so opening never
+const COPY_NEW_TAGS = `
+  INSERT INTO note_tags (note_id, tag)
+  SELECT DISTINCT NEW.id, value
+  FROM json_each(CASE WHEN json_valid(NEW.tags) THEN NEW.tags ELSE '[]' END);`;
+const NOTE_TAGS_TRIGGERS = `
+  CREATE TRIGGER note_tags_after_insert AFTER INSERT ON notes BEGIN
+    ${COPY_NEW_TAGS}
+  END;
+  CREATE TRIGGER note_tags_after_update AFTER UPDATE OF tags ON notes BEGIN
+    DELETE FROM note_tags WHERE note_id = NEW.id;
+    ${COPY_NEW_TAGS}
+  END;`;
+
+/**
+ * Creates the note_tags triggers and rebuilds note_tags from notes.tags, once
+ * per database. The rebuild covers databases that predate the table and rows
+ * that went stale before the triggers existed. It all happens in one
+ * transaction, so an interrupted run rolls back and is retried on the next open.
+ */
+function syncNoteTags(db: DatabaseSync): void {
+  const isDone = () =>
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?")
+      .get("note_tags_after_insert");
+  // Fast path: no write lock when already set up, so opening never
   // contends with another process that is writing.
   if (isDone()) return;
   db.exec("BEGIN IMMEDIATE");
   try {
     if (!isDone()) {
-      const insert = db.prepare("INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?, ?)");
+      db.exec(NOTE_TAGS_TRIGGERS);
+      db.exec("DELETE FROM note_tags");
+      const insert = db.prepare("INSERT INTO note_tags (note_id, tag) VALUES (?, ?)");
       const rows = db.prepare("SELECT id, tags FROM notes").all() as unknown as Array<{
         id: string;
         tags: string;
@@ -96,7 +120,10 @@ function backfillNoteTags(db: DatabaseSync): void {
       for (const row of rows) {
         for (const tag of normalizeTags(parseTags(row.tags))) insert.run(row.id, tag);
       }
-      db.prepare("INSERT INTO meta (key, value) VALUES (?, '1')").run(NOTE_TAGS_BACKFILL_KEY);
+      // Tells servers from before the triggers that they need not backfill.
+      db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '1')").run(
+        NOTE_TAGS_BACKFILL_KEY,
+      );
     }
     db.exec("COMMIT");
   } catch (err) {
