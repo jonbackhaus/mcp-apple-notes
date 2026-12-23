@@ -26,3 +26,6 @@ data/
 
 # Local MCP config (machine-specific paths)
 .mcp.json
+
+# Local session notes
+.claude/REFLECTIONS.md

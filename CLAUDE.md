@@ -60,13 +60,12 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+npm run typecheck
+npm test            # builds, then runs the hermetic suite (no Notes, network or model)
 ```
+
+There is no CI: run both on the pushed branch before merging.
 
 ## Architecture Overview
 
@@ -74,4 +73,7 @@ _Add a brief overview of your project architecture_
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Never call `process.exit()` once an embedding model may be loaded; onnxruntime-node aborts. Dispose the provider and set `process.exitCode`.
+- In server mode stdout carries only MCP JSON-RPC. Log through `src/logger.ts` (stderr).
+- For manual runs, never use the real index: set `APPLE_NOTES_MCP_DB` to a temp file, put a stub `osascript` first on `PATH`, and point `APPLE_NOTES_MCP_MODEL_CACHE` at a copy of the model cache.
+- Changes to embeddings or shutdown also need a check against the real model; the test suite cannot catch those failures.

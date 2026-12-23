@@ -126,3 +126,19 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/SYNC_CONCEPTS.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+## Build & Test
+
+```bash
+npm run typecheck
+npm test            # builds, then runs the hermetic suite (no Notes, network or model)
+```
+
+There is no CI: run both on the pushed branch before merging.
+
+## Conventions & Patterns
+
+- Never call `process.exit()` once an embedding model may be loaded; onnxruntime-node aborts. Dispose the provider and set `process.exitCode`.
+- In server mode stdout carries only MCP JSON-RPC. Log through `src/logger.ts` (stderr).
+- For manual runs, never use the real index: set `APPLE_NOTES_MCP_DB` to a temp file, put a stub `osascript` first on `PATH`, and point `APPLE_NOTES_MCP_MODEL_CACHE` at a copy of the model cache.
+- Changes to embeddings or shutdown also need a check against the real model; the test suite cannot catch those failures.
