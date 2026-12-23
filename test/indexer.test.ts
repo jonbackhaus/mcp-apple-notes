@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
+import { Indexer } from "../src/search/indexer.js";
+import { VectorStore } from "../src/search/vectorStore.js";
 import { buildTestServices, sampleNotes } from "./helpers.js";
 
 test("initial reindex adds every note and builds vectors", async () => {
@@ -47,4 +50,25 @@ test("limit caps how many notes are pulled", async () => {
   const stats = await services.indexer.reindex({ limit: 2 });
   assert.equal(stats.added, 2);
   assert.equal(stats.total, 2);
+});
+
+test("loadVectors warns when the index was built with a different model", async (t) => {
+  const { services, source } = await buildTestServices();
+  await services.indexer.reindex();
+
+  const output: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: string) => {
+    output.push(chunk);
+    return true;
+  });
+  const isWarning = (line: string) => line.includes("Semantic search will return no results");
+
+  services.indexer.loadVectors();
+  assert.equal(output.some(isWarning), false);
+
+  const other = new HashingEmbeddingProvider(128);
+  new Indexer(source, services.repo, other, new VectorStore(other.dimensions)).loadVectors();
+  const warning = output.find(isWarning);
+  assert.ok(warning);
+  assert.ok(warning.includes(services.embeddings.id) && warning.includes(other.id));
 });

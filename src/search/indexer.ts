@@ -38,6 +38,18 @@ export class Indexer {
       vectors: this.vectors.size,
       model: this.embeddings.id,
     });
+    const notes = this.repo.count();
+    if (notes > 0 && this.vectors.size === 0) {
+      logger.warn(
+        "Semantic search will return no results: no indexed note was embedded with the active " +
+          "model. Restore the model the index was built with, or reindex to switch models.",
+        {
+          notes,
+          activeModel: this.embeddings.id,
+          indexModel: this.repo.metaGet("embedding_model") ?? null,
+        },
+      );
+    }
   }
 
   async reindex(options: ReindexOptions = {}): Promise<ReindexStats> {

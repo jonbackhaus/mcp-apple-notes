@@ -1,4 +1,5 @@
 import { logger } from "../logger.js";
+import { loadWithCacheRecovery } from "./modelCache.js";
 import { EmbeddingProvider } from "./types.js";
 
 /**
@@ -23,21 +24,19 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
 
   async init(): Promise<void> {
     if (this.extractor) return;
-    // A non-literal specifier keeps the TypeScript compiler from requiring the
-    // optional dependency to be installed at build time.
-    const specifier = "@huggingface/transformers";
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const mod: any = await import(specifier);
-
-    const cacheDir = process.env.APPLE_NOTES_MCP_MODEL_CACHE;
-    if (cacheDir && mod.env) {
-      mod.env.cacheDir = cacheDir;
-    }
+    const mod = await importTransformers();
 
     logger.info("Loading embedding model (first run downloads weights)", {
       model: this.modelName,
     });
-    this.extractor = await mod.pipeline("feature-extraction", this.modelName);
+    this.extractor = await loadWithCacheRecovery(
+      () => mod.pipeline("feature-extraction", this.modelName),
+      // transformers.js remembers its first failed session and rethrows that
+      // error for every later load, so retrying needs a fresh module instance.
+      async () =>
+        (await importTransformers("?reload")).pipeline("feature-extraction", this.modelName),
+      mod.env?.cacheDir,
+    );
 
     // Warm up to discover the true dimensionality.
     const probe = await this.extractor!(["dimension probe"], {
@@ -63,6 +62,21 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     }
     return out;
   }
+}
+
+/** Import transformers.js and apply our config; `query` forces a separate module instance. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function importTransformers(query = ""): Promise<any> {
+  // A non-literal specifier keeps the TypeScript compiler from requiring the
+  // optional dependency to be installed at build time.
+  const specifier = "@huggingface/transformers";
+  const mod = await import(query ? import.meta.resolve(specifier) + query : specifier);
+
+  const cacheDir = process.env.APPLE_NOTES_MCP_MODEL_CACHE;
+  if (cacheDir && mod.env) {
+    mod.env.cacheDir = cacheDir;
+  }
+  return mod;
 }
 
 interface TransformersTensor {
