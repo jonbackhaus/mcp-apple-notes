@@ -14,7 +14,8 @@ export { TransformersEmbeddingProvider } from "./transformers.js";
  * - `transformers`: require the local ML model (throws if unavailable).
  * - `hash`: force the deterministic offline fallback.
  * - `auto` (default): try the ML model, fall back to hashing with a warning so
- *   the server is always usable.
+ *   the server is always usable. Marked `isFallback` so a reindex cannot
+ *   overwrite embeddings made by a real model.
  */
 export async function createEmbeddingProvider(
   config: Pick<AppConfig, "embeddingProvider" | "embeddingModel">,
@@ -43,7 +44,7 @@ export async function createEmbeddingProvider(
         "Install the optional '@huggingface/transformers' dependency for true semantic search.",
       { error: (err as Error).message },
     );
-    const provider = new HashingEmbeddingProvider();
+    const provider = new HashingEmbeddingProvider(undefined, true);
     await provider.init();
     return provider;
   }

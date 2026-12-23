@@ -249,6 +249,17 @@ export class NotesRepo {
     return rows.map((r) => ({ id: r.id, vector: blobToVector(r.embedding) }));
   }
 
+  /** Model id of some stored non-hashing embedding, or undefined if there are none. */
+  findSemanticModel(): string | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT embedding_model AS model FROM notes
+         WHERE embedding IS NOT NULL AND embedding_model NOT LIKE 'hash-%' LIMIT 1`,
+      )
+      .get() as unknown as { model: string } | undefined;
+    return row?.model;
+  }
+
   queryByDate(
     field: "created" | "modified",
     from: string | null,

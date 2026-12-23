@@ -8,6 +8,8 @@ export interface EmbeddingProvider {
   readonly id: string;
   /** Output vector length. Valid after {@link init} resolves. */
   readonly dimensions: number;
+  /** True when standing in for a model that failed to load, not chosen by the user. */
+  readonly isFallback?: boolean;
   /** Warm up / load the model. Safe to call more than once. */
   init(): Promise<void>;
   /** Embed a batch of texts into L2-normalized vectors (order preserved). */

@@ -40,6 +40,8 @@ MCP client ◀── stdio JSON-RPC ── MCP server ── SearchService ◀�
   - `hash` — a deterministic, offline lexical fallback so the server always
     runs (and the test suite stays hermetic) even with no model available.
   - `auto` (default) — try the model, fall back to hashing with a warning.
+    While fallen back, reindexing is refused if the index holds embeddings from
+    a real model; set `EMBEDDINGS_PROVIDER=hash` to replace them on purpose.
 - **Vector search** persists normalized embeddings in SQLite and does exact
   cosine-similarity KNN in memory — fast and dependency-free for a personal
   Notes corpus.

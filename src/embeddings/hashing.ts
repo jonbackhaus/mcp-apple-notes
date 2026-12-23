@@ -25,7 +25,10 @@ export class HashingEmbeddingProvider implements EmbeddingProvider {
   readonly dimensions: number;
   readonly id: string;
 
-  constructor(dimensions = 256) {
+  constructor(
+    dimensions = 256,
+    readonly isFallback = false,
+  ) {
     this.dimensions = dimensions;
     this.id = `hash-${dimensions}`;
   }

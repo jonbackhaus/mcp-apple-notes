@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
+import { createEmbeddingProvider, TransformersEmbeddingProvider } from "../src/embeddings/index.js";
 import { normalizeInPlace } from "../src/embeddings/types.js";
 
 function cosine(a: Float32Array, b: Float32Array): number {
@@ -37,4 +38,15 @@ test("normalizeInPlace leaves the zero vector untouched", () => {
   const z = new Float32Array([0, 0, 0]);
   normalizeInPlace(z);
   assert.deepEqual(Array.from(z), [0, 0, 0]);
+});
+
+test("auto marks hashing as a fallback; choosing hash does not", async (t) => {
+  t.mock.method(TransformersEmbeddingProvider.prototype, "init", async () => {
+    throw new Error("no model");
+  });
+  const auto = await createEmbeddingProvider({ embeddingProvider: "auto", embeddingModel: "m" });
+  assert.equal(auto.id, "hash-256");
+  assert.equal(auto.isFallback, true);
+  const hash = await createEmbeddingProvider({ embeddingProvider: "hash", embeddingModel: "m" });
+  assert.equal(hash.isFallback, false);
 });
