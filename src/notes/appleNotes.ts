@@ -1,21 +1,23 @@
 import { execFile, type ChildProcess } from "node:child_process";
 import { logger } from "../logger.js";
 import type { RawNote } from "../types.js";
-import type { FetchOptions, NotesSource } from "./source.js";
+import type { FetchOptions, FetchResult, NotesSource } from "./source.js";
 
 /**
  * JXA (JavaScript for Automation) script executed by `osascript`. It walks every
  * account → folder → subfolder and bulk-reads note properties, which is far
- * faster than per-note Apple Event round-trips. It prints a JSON array.
+ * faster than per-note Apple Event round-trips. It prints a JSON object matching
+ * {@link FetchResult}. Exported so tests can run it against a fake Notes app.
  *
  * argv[0] (optional) is a max-note cap; 0 means unlimited.
  */
-const JXA_SCRIPT = String.raw`
+export const JXA_SCRIPT = String.raw`
 function run(argv) {
   var limit = argv && argv.length > 0 ? parseInt(argv[0], 10) : 0;
   if (!isFinite(limit)) limit = 0;
   var Notes = Application('Notes');
   var results = [];
+  var unreadable = [];
   var SKIP_FOLDERS = { 'Recently Deleted': true };
 
   function isoOf(d) {
@@ -36,14 +38,14 @@ function run(argv) {
     if (SKIP_FOLDERS[fname]) return;
 
     var ref;
-    try { ref = folder.notes; } catch (e) { return; }
+    try { ref = folder.notes; } catch (e) { unreadable.push(accountName + '/' + fname); return; }
     var ids, names, created, modified, plains, bodies;
     try {
       ids = ref.id();
       names = ref.name();
       created = ref.creationDate();
       modified = ref.modificationDate();
-    } catch (e) { return; }
+    } catch (e) { unreadable.push(accountName + '/' + fname); return; }
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
     if (!plains) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
 
@@ -70,7 +72,7 @@ function run(argv) {
     }
 
     var subs = [];
-    try { subs = folder.folders(); } catch (e) { subs = []; }
+    try { subs = folder.folders(); } catch (e) { unreadable.push(accountName + '/' + fname + '/*'); }
     for (var j = 0; j < subs.length; j++) processFolder(subs[j], accountName);
   }
 
@@ -81,8 +83,8 @@ function run(argv) {
     // Top-level authorization failure (e.g. Apple Event -1743 when Automation
     // access is denied). Emit a structured sentinel instead of swallowing to []
     // so the caller can distinguish "denied" from "empty library" and raise
-    // NotesPermissionError. Per-folder/per-note reads below still swallow so one
-    // locked folder cannot abort the whole read.
+    // NotesPermissionError. Folder reads that fail are only listed in
+    // "unreadable", so one locked folder cannot abort the whole read.
     return JSON.stringify({ __error: describeError(e) });
   }
   for (var a = 0; a < accounts.length; a++) {
@@ -90,11 +92,11 @@ function run(argv) {
     var acctName = '';
     try { acctName = accounts[a].name() || ''; } catch (e) {}
     var folders = [];
-    try { folders = accounts[a].folders(); } catch (e) { folders = []; }
+    try { folders = accounts[a].folders(); } catch (e) { unreadable.push(acctName + '/*'); }
     for (var f = 0; f < folders.length; f++) processFolder(folders[f], acctName);
   }
 
-  return JSON.stringify(results);
+  return JSON.stringify({ notes: results, unreadable: unreadable });
 }
 `;
 
@@ -131,7 +133,7 @@ export class AppleNotesSource implements NotesSource {
     this.runner = runner ?? ((limit) => this.runOsascript(limit));
   }
 
-  async fetchNotes(options: FetchOptions = {}): Promise<RawNote[]> {
+  async fetchNotes(options: FetchOptions = {}): Promise<FetchResult> {
     const limit = options.limit && options.limit > 0 ? String(options.limit) : "0";
     logger.info("Reading notes from Apple Notes via osascript", { limit });
 
@@ -142,11 +144,9 @@ export class AppleNotesSource implements NotesSource {
       throw this.translateError(err);
     }
 
-    const trimmed = stdout.trim();
-    if (!trimmed) return [];
     let parsed: unknown;
     try {
-      parsed = JSON.parse(trimmed);
+      parsed = JSON.parse(stdout);
     } catch (err) {
       throw new Error(
         `Failed to parse osascript output as JSON: ${(err as Error).message}`,
@@ -163,12 +163,12 @@ export class AppleNotesSource implements NotesSource {
       });
       throw this.translateError(sentinelError);
     }
-    if (!Array.isArray(parsed)) {
-      throw new Error("osascript did not return a JSON array of notes");
+    const result = parsed as FetchResult | null;
+    if (!Array.isArray(result?.notes) || !Array.isArray(result.unreadable)) {
+      throw new Error("osascript did not return the expected notes JSON");
     }
-    const notes = parsed as RawNote[];
-    logger.info("Apple Notes returned notes", { count: notes.length });
-    return notes;
+    logger.info("Apple Notes returned notes", { count: result.notes.length });
+    return result;
   }
 
   private runOsascript(limit: string): Promise<string> {

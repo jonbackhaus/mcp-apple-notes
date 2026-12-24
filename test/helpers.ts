@@ -1,7 +1,7 @@
 import { openDatabase } from "../src/db/database.js";
 import { NotesRepo } from "../src/db/notesRepo.js";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
-import type { FetchOptions, NotesSource } from "../src/notes/source.js";
+import type { FetchOptions, FetchResult, NotesSource } from "../src/notes/source.js";
 import { Indexer } from "../src/search/indexer.js";
 import { SearchService } from "../src/search/searchService.js";
 import { VectorStore } from "../src/search/vectorStore.js";
@@ -11,11 +11,12 @@ import type { RawNote } from "../src/types.js";
 /** In-memory notes source for hermetic tests. */
 export class FakeNotesSource implements NotesSource {
   readonly name = "fake";
+  unreadable: string[] = [];
   constructor(public notes: RawNote[]) {}
-  async fetchNotes(options: FetchOptions = {}): Promise<RawNote[]> {
+  async fetchNotes(options: FetchOptions = {}): Promise<FetchResult> {
     const limit = options.limit ?? 0;
     const all = this.notes.slice();
-    return limit > 0 ? all.slice(0, limit) : all;
+    return { notes: limit > 0 ? all.slice(0, limit) : all, unreadable: this.unreadable };
   }
 }
 

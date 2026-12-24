@@ -76,7 +76,12 @@ export class Indexer {
     const limit = options.limit ?? 0;
 
     const existing = this.repo.fingerprints();
-    const raw = await this.source.fetchNotes({ limit });
+    const { notes: raw, unreadable } = await this.source.fetchNotes({ limit });
+    if (unreadable.length > 0) {
+      logger.warn("Some Notes folders could not be read; notes missing from this read are kept", {
+        folders: unreadable,
+      });
+    }
     const seen = new Set<string>();
 
     interface Pending {
@@ -160,8 +165,9 @@ export class Indexer {
       }
 
       // Remove notes that vanished from the source — only on a full pull, since a
-      // limited/incremental pull does not observe the entire corpus.
-      if (full && limit === 0) {
+      // limited/incremental pull does not observe the entire corpus, and neither
+      // does one that failed to read some folders.
+      if (full && limit === 0 && unreadable.length === 0) {
         const toRemove = [...existing.keys()].filter((id) => !seen.has(id));
         if (toRemove.length > 0) {
           // Reached with no upsert, and so no check, if the source returned no notes.
@@ -191,6 +197,7 @@ export class Indexer {
       unchanged,
       removed,
       total: this.repo.count(),
+      unreadableFolders: unreadable,
       embeddingModel: this.embeddings.id,
       durationMs: Date.now() - startedAt,
     };

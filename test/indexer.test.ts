@@ -157,7 +157,7 @@ test("fallback hashing keeps real embeddings another process stores during its f
   );
   t.mock.method(source, "fetchNotes", async () => {
     await other.reindex();
-    return sampleNotes();
+    return { notes: sampleNotes(), unreadable: [] };
   });
   const fallback = new HashingEmbeddingProvider(256, true);
   const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));
@@ -176,10 +176,24 @@ test("fallback hashing does not prune real embeddings stored during a fetch that
   );
   t.mock.method(source, "fetchNotes", async () => {
     await other.reindex();
-    return [];
+    return { notes: [], unreadable: [] };
   });
   const fallback = new HashingEmbeddingProvider(256, true);
   const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));
   await assert.rejects(indexer.reindex({ full: true }), /Reindex refused.*transformers:test/);
   assert.equal(services.repo.allEmbeddings("transformers:test").length, 4);
+});
+
+test("full reindex does not prune when some folders could not be read", async () => {
+  const { services, source } = await buildTestServices();
+  await services.indexer.reindex();
+  source.notes = source.notes.filter((n) => n.folder !== "Work");
+  source.unreadable = ["iCloud/Work"];
+  const stats = await services.indexer.reindex({ full: true });
+  assert.equal(stats.removed, 0);
+  assert.equal(stats.total, 4);
+  assert.deepEqual(stats.unreadableFolders, ["iCloud/Work"]);
+
+  source.unreadable = [];
+  assert.equal((await services.indexer.reindex({ full: true })).removed, 2);
 });
