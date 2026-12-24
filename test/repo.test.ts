@@ -92,6 +92,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 function tagRows(db: DatabaseSync, id: string): string[] {
   return (
@@ -225,4 +226,32 @@ test("opening a backfilled database without triggers repairs stale tag rows", ()
   const second = openDatabase(path);
   assert.deepEqual(tagRows(second, "a"), ["new"]);
   second.close();
+});
+
+test("the first open after the upgrade waits for another writer", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-tr-")), "busy.db");
+  const setup = openDatabase(path);
+  makeLegacy(setup);
+  setup.close();
+
+  // openDatabase blocks this thread, so the competing writer needs its own.
+  const locked = new Int32Array(new SharedArrayBuffer(4));
+  const writer = new Worker(
+    `const { workerData } = require("node:worker_threads");
+     const { DatabaseSync } = require("node:sqlite");
+     const db = new DatabaseSync(workerData.path);
+     db.exec("BEGIN IMMEDIATE; INSERT INTO notes (id, tags) VALUES ('a', '[\\"x\\"]')");
+     Atomics.store(workerData.locked, 0, 1);
+     Atomics.notify(workerData.locked, 0);
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+     db.exec("COMMIT");
+     db.close();`,
+    { eval: true, workerData: { path, locked } },
+  );
+  const exited = new Promise((resolve) => writer.once("exit", resolve));
+  assert.notEqual(Atomics.wait(locked, 0, 0, 10_000), "timed-out");
+  const db = openDatabase(path);
+  assert.deepEqual(tagRows(db, "a"), ["x"]);
+  db.close();
+  assert.equal(await exited, 0);
 });
