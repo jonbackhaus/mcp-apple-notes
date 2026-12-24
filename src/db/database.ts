@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { logger } from "../logger.js";
 
 /**
  * Opens (creating if needed) the SQLite index database and applies the schema.
@@ -20,7 +21,40 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec("PRAGMA secure_delete = ON;");
   applySchema(db);
   syncNoteTags(db);
+  clearOldFreeSpace(db);
   return db;
+}
+
+/**
+ * Move the write-ahead log into the database file and empty it. Until then text
+ * that was removed can still be read from both. Returns false, after a warning,
+ * if another connection kept it from finishing.
+ */
+export function truncateWal(db: DatabaseSync): boolean {
+  const row = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as unknown as { busy: number };
+  if (row.busy === 0) return true;
+  logger.warn("The index is in use, so removed text may stay in its files until the next reindex");
+  return false;
+}
+
+const FREE_SPACE_CLEARED_KEY = "free_space_cleared";
+
+/**
+ * Rebuild the file once per database, as versions without secure_delete left
+ * removed text in its free space. Cleanup only: if it fails, the index still
+ * opens, and the next open tries again.
+ */
+function clearOldFreeSpace(db: DatabaseSync): void {
+  try {
+    if (db.prepare("SELECT 1 FROM meta WHERE key = ?").get(FREE_SPACE_CLEARED_KEY)) return;
+    db.exec("VACUUM");
+    if (!truncateWal(db)) return;
+    db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '1')").run(FREE_SPACE_CLEARED_KEY);
+  } catch (err) {
+    logger.warn("Could not clear old text from the index file; the next start tries again", {
+      error: (err as Error).message,
+    });
+  }
 }
 
 function applySchema(db: DatabaseSync): void {

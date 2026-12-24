@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { blobToVector, normalizeTags, parseTags, vectorToBlob } from "./database.js";
+import { blobToVector, normalizeTags, parseTags, truncateWal, vectorToBlob } from "./database.js";
 import type { SearchResult, StoredNote } from "../types.js";
 
 /** A note ready to be written to the index (post-processing). */
@@ -169,6 +169,38 @@ export class NotesRepo {
       entry.matched.add(row.matched_tag);
     }
     return [...byId.values()].sort((a, b) => a.rid - b.rid);
+  }
+
+  /**
+   * Reduce the given notes to title and title tags wherever the index holds
+   * their text, and clear removed text from the index files. The embedding was
+   * made from the text, so it goes too; the next working reindex makes a new one.
+   * Returns how many notes held text.
+   */
+  removeText(notes: Array<{ id: string; title: string; tags: string[] }>): number {
+    let changes = 0;
+    if (notes.length > 0) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        // The note_tags triggers follow the change to tags.
+        const stmt = this.db.prepare(
+          `UPDATE notes SET title = ?, tags = ?, text = '', snippet = '', content_hash = '',
+                  embedding = NULL, embedding_model = NULL, embedding_dims = NULL
+           WHERE id = ? AND text <> ''`,
+        );
+        for (const note of notes) {
+          changes += Number(stmt.run(note.title, JSON.stringify(note.tags), note.id).changes);
+        }
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+      this.touch();
+    }
+    // Even with nothing to remove now: an earlier attempt may have been blocked.
+    truncateWal(this.db);
+    return changes;
   }
 
   /** Delete notes and their tags. `beforeWrite` works as in {@link upsert}. */

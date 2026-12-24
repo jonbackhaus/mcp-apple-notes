@@ -247,6 +247,10 @@ test("reindex removes a note's text from the index file once the note is locked"
   assert.deepEqual([stats.lockedNotes, stats.updated, stats.unreadableNotes], [1, 1, 0]);
   const stored = repo.getStoredNote("a");
   assert.deepEqual([stored?.title, stored?.text, stored?.snippet, stored?.tags], ["t", "", "", []]);
+  // Gone at once, not only when the last server using the index closes it.
+  for (const path of [file, `${file}-wal`]) {
+    assert.equal(readFileSync(path).includes("xyzzy"), false, path);
+  }
   assert.equal((await indexer.reindex()).unchanged, 1);
   db.close();
   assert.equal(readFileSync(file).includes("xyzzy"), false);
