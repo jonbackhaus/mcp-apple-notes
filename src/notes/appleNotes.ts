@@ -48,12 +48,13 @@ function run(argv) {
 
     var ref;
     try { ref = folder.notes; } catch (e) { unreadable.push(accountName + '/' + fname); return; }
-    var ids, names, created, modified, plains, bodies;
+    var ids, names, created, modified, locked, plains, bodies;
     try {
       ids = ref.id();
       names = ref.name();
       created = ref.creationDate();
       modified = ref.modificationDate();
+      locked = ref.passwordProtected();
     } catch (e) { unreadable.push(accountName + '/' + fname); return; }
     // A smart folder only shows notes that live in other folders, which are read
     // themselves. Notes has no property for this, but its notes' container differs.
@@ -63,7 +64,7 @@ function run(argv) {
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
     // A bulk read can succeed and still hold no value for a single note.
     var missing = !plains;
-    for (var p = 0; !missing && p < ids.length; p++) missing = plains[p] == null;
+    for (var p = 0; !missing && p < ids.length; p++) missing = plains[p] == null && !locked[p];
     if (missing) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
     // Without bodies, returning the notes would overwrite their indexed text with ''.
     if (ids.length > 0 && !plains && !bodies) { unreadable.push(accountName + '/' + fname); ids = []; }
@@ -72,7 +73,10 @@ function run(argv) {
       if (limit > 0 && results.length >= limit) return;
       var text = '';
       var isHtml = false;
-      if (plains && plains[i] != null) {
+      if (locked[i]) {
+        // Keep only the title: the index is not encrypted. Notes returns '' for a
+        // closed locked note, but may return the text of one that is open.
+      } else if (plains && plains[i] != null) {
         text = String(plains[i]);
       } else if (bodies && bodies[i] != null) {
         text = String(bodies[i]);
@@ -86,6 +90,7 @@ function run(argv) {
         title: names[i] == null ? '' : String(names[i]),
         text: text,
         isHtml: isHtml,
+        locked: !!locked[i],
         folder: fname,
         account: accountName,
         createdAt: isoOf(created[i]),

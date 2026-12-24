@@ -131,8 +131,9 @@ network.
 - **Author**: Apple Notes has no per-note author field. The closest real
   metadata is the owning **account**, so `search_metadata`'s `author` matches
   the account name.
-- Password-protected (locked) notes are skipped where their content can't be
-  read; the "Recently Deleted" folder is ignored.
+- Password-protected (locked) notes are indexed by title only. Locking a note
+  removes its text from the index at the next reindex.
+- The "Recently Deleted" folder is ignored.
 - Reading very large libraries via AppleScript can be slow; use
   `APPLE_NOTES_MCP_MAX_NOTES` or `--limit` to bound a sync.
 

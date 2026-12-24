@@ -11,6 +11,8 @@ export interface RawNote {
   text: string;
   /** Whether `text` is HTML and needs stripping. */
   isHtml?: boolean;
+  /** Whether the note is password-protected. Its `text` is then always empty. */
+  locked?: boolean;
   folder: string;
   account: string;
   /** ISO-8601 timestamp, or null when the source did not provide one. */
@@ -56,6 +58,8 @@ export interface ReindexStats {
   unreadableFolders: string[];
   /** Notes whose text could not be read. Any already in the index were left as they were. */
   unreadableNotes: number;
+  /** Password-protected notes, which are indexed by title only. */
+  lockedNotes: number;
   embeddingModel: string;
   durationMs: number;
 }
