@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { NotesRepo } from "../src/db/notesRepo.js";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
 import { Indexer } from "../src/search/indexer.js";
 import { VectorStore } from "../src/search/vectorStore.js";
@@ -117,17 +118,15 @@ async function reindexerAfterRealModel(next: HashingEmbeddingProvider) {
   return { indexer, repo: services.repo, source };
 }
 
-test("fallback hashing refuses to reindex over a real model's embeddings", async (t) => {
+test("fallback hashing refuses to reindex over a real model's embeddings", async () => {
   const { indexer, repo, source } = await reindexerAfterRealModel(
     new HashingEmbeddingProvider(256, true),
   );
   source.notes[0]!.text = "changed";
   const before = repo.allEmbeddings("transformers:test");
-  const fetchSpy = t.mock.method(source, "fetchNotes");
   for (const full of [false, true]) {
     await assert.rejects(indexer.reindex({ full }), /Reindex refused.*transformers:test/);
   }
-  assert.equal(fetchSpy.mock.callCount(), 0);
   assert.equal(before.length, 4);
   assert.deepEqual(repo.allEmbeddings("transformers:test"), before);
   assert.equal(repo.metaGet("embedding_model"), "transformers:test");
@@ -196,4 +195,53 @@ test("full reindex does not prune when some folders could not be read", async ()
 
   source.unreadable = [];
   assert.equal((await services.indexer.reindex({ full: true })).removed, 2);
+});
+
+/** What the index still holds of note n4, whose text is about a budget and tagged #work. */
+function tracesOfN4(repo: NotesRepo) {
+  const { title, text, snippet, tags } = repo.getStoredNote("n4")!;
+  return { title, text, snippet, tags, tagged: repo.findByTags(["work"]).map((m) => m.note.id) };
+}
+
+const N4_TITLE_ONLY = {
+  title: "Meeting #alice", text: "", snippet: "", tags: ["alice"], tagged: ["n2"],
+};
+
+function lockN4(source: FakeNotesSource): void {
+  source.notes = source.notes.map((n) =>
+    n.id === "n4" ? { ...n, title: "Meeting #alice", text: "", locked: true } : n,
+  );
+}
+
+test("fallback hashing still removes the text of a note locked since", async () => {
+  const { indexer, repo, source } = await reindexerAfterRealModel(
+    new HashingEmbeddingProvider(256, true),
+  );
+  lockN4(source);
+  source.notes[0]!.text = "changed";
+  const kept = repo.allEmbeddings("transformers:test").filter((e) => e.id !== "n4");
+  await assert.rejects(indexer.reindex(), /Reindex refused/);
+  assert.deepEqual(tracesOfN4(repo), N4_TITLE_ONLY);
+  // The embedding was made from the text, so it goes too; the others stay.
+  assert.deepEqual(repo.allEmbeddings(), kept);
+  assert.match(repo.getStoredNote("n1")!.text, /milk/);
+
+  // Once the model works again, the title gets its embedding, which later refusals keep.
+  const real = new HashingEmbeddingProvider(384);
+  Object.defineProperty(real, "id", { value: "transformers:test" });
+  await new Indexer(source, repo, real, new VectorStore(384)).reindex();
+  assert.equal(repo.allEmbeddings("transformers:test").length, 4);
+  await assert.rejects(indexer.reindex(), /Reindex refused/);
+  assert.equal(repo.allEmbeddings("transformers:test").length, 4);
+});
+
+test("a locked note's text is removed even if embedding then fails", async (t) => {
+  const { services, source } = await buildTestServices();
+  await services.indexer.reindex();
+  lockN4(source);
+  t.mock.method(services.embeddings, "embed", async () => {
+    throw new Error("boom");
+  });
+  await assert.rejects(services.indexer.reindex(), /boom/);
+  assert.deepEqual(tracesOfN4(services.repo), N4_TITLE_ONLY);
 });

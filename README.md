@@ -42,6 +42,7 @@ MCP client ◀── stdio JSON-RPC ── MCP server ── SearchService ◀�
   - `auto` (default) — try the model, fall back to hashing with a warning.
     While fallen back, reindexing is refused if the index holds embeddings from
     a real model; set `EMBEDDINGS_PROVIDER=hash` to replace them on purpose.
+    A refused reindex still removes the text of locked notes.
 - **Vector search** persists normalized embeddings in SQLite and does exact
   cosine-similarity KNN in memory — fast and dependency-free for a personal
   Notes corpus.
@@ -132,7 +133,11 @@ network.
   metadata is the owning **account**, so `search_metadata`'s `author` matches
   the account name.
 - Password-protected (locked) notes are indexed by title only. Locking a note
-  removes its text from the index at the next reindex.
+  removes its text from the index at the next reindex, even one that is refused
+  because the embedding model failed to load.
+- Text removed by older versions can remain in the index file. The first start of
+  this version clears it. Restart any server still running an older version, as
+  it can leave such text behind again.
 - The "Recently Deleted" folder is ignored.
 - Reading very large libraries via AppleScript can be slow; use
   `APPLE_NOTES_MCP_MAX_NOTES` or `--limit` to bound a sync.

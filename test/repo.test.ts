@@ -88,7 +88,7 @@ test("meta get/set persists values", () => {
   assert.equal(repo.metaGet("k"), "v2");
 });
 
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -254,4 +254,56 @@ test("the first open after the upgrade waits for another writer", async () => {
   assert.deepEqual(tagRows(db, "a"), ["x"]);
   db.close();
   assert.equal(await exited, 0);
+});
+
+/** Whether `text` stands anywhere in the index file or its write-ahead log. */
+function onDisk(path: string, text: string): boolean {
+  return [path, `${path}-wal`].some((file) => existsSync(file) && readFileSync(file).includes(text));
+}
+
+/** An index whose file still holds text that a version without secure_delete removed. */
+function indexWithLeftovers(name: string): string {
+  const path = join(mkdtempSync(join(tmpdir(), "notes-old-")), name);
+  const db = openDatabase(path);
+  db.exec("PRAGMA secure_delete = OFF");
+  const repo = new NotesRepo(db);
+  repo.upsert(upsert({ id: "a", text: "leftover-secret ".repeat(1000) }));
+  repo.upsert(upsert({ id: "a", text: "" }));
+  repo.upsert(upsert({ id: "b", text: "kept text", tags: ["b"] }));
+  db.exec("DELETE FROM meta");
+  db.close();
+  assert.ok(onDisk(path, "leftover-secret"));
+  return path;
+}
+
+test("opening an older index once clears text that earlier versions left in its file", () => {
+  const path = indexWithLeftovers("old.db");
+  const other = new DatabaseSync(path); // another server, idle, keeps the log file alive
+  other.prepare("SELECT COUNT(*) FROM notes").get();
+  const db = openDatabase(path);
+  assert.equal(onDisk(path, "leftover-secret"), false);
+  assert.equal(new NotesRepo(db).getStoredNote("b")!.text, "kept text");
+  assert.deepEqual(tagRows(db, "b"), ["b"]);
+  db.close();
+
+  // Done once: a later open leaves the free space alone.
+  other.exec("CREATE TABLE junk (x); INSERT INTO junk VALUES (zeroblob(100000)); DROP TABLE junk;");
+  const again = openDatabase(path);
+  assert.notEqual((again.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count, 0);
+  again.close();
+  other.close();
+});
+
+test("an older index still opens while a reader blocks its cleanup, which the next open repeats", () => {
+  const path = indexWithLeftovers("busy.db");
+  const reader = new DatabaseSync(path);
+  reader.exec("BEGIN; SELECT COUNT(*) FROM notes;");
+  const db = openDatabase(path);
+  assert.equal(new NotesRepo(db).count(), 2);
+  assert.ok(onDisk(path, "leftover-secret"));
+  reader.exec("COMMIT");
+  openDatabase(path).close();
+  assert.equal(onDisk(path, "leftover-secret"), false);
+  db.close();
+  reader.close();
 });

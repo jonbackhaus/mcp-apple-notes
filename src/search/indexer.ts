@@ -64,13 +64,12 @@ export class Indexer {
     throw new Error(
       `Reindex refused: the index holds embeddings from ${indexModel}, but the embedding model ` +
         `failed to load and reindexing would overwrite them with lexical hashing (${this.embeddings.id}). ` +
-        "Those embeddings were kept. Fix the model (the startup log has the load error) and restart, " +
+        "Those embeddings were kept; only the text of locked notes was removed. Fix the model (the startup log has the load error) and restart, " +
         "or set EMBEDDINGS_PROVIDER=hash to switch to hashing on purpose.",
     );
   }
 
   async reindex(options: ReindexOptions = {}): Promise<ReindexStats> {
-    this.assertKeepsSemanticEmbeddings();
     const startedAt = Date.now();
     const full = options.full ?? false;
     const limit = options.limit ?? 0;
@@ -87,6 +86,16 @@ export class Indexer {
         count: unreadableNotes.length,
       });
     }
+    // First, so that neither the refusal below nor a failed embedding can leave
+    // the text of a note locked since the last reindex in the index.
+    const stripped = this.repo.removeText(
+      raw
+        .filter((note) => note.locked)
+        .map(({ id, title }) => ({ id, title, tags: extractTags(title) })),
+    );
+    if (stripped > 0) logger.info("Removed the text of locked notes", { count: stripped });
+    this.assertKeepsSemanticEmbeddings();
+
     // Unreadable notes still exist in Notes, so they must not be pruned.
     const seen = new Set<string>(unreadableNotes);
 
