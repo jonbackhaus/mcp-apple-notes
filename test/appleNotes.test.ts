@@ -47,13 +47,13 @@ test("fetchNotes raises NotesPermissionError when osascript reports a -1743 deni
 });
 
 test("fetchNotes returns no notes for an empty but authorized Notes library", async () => {
-  const source = new AppleNotesSource(1000, async () => '{"notes":[],"unreadable":[]}');
+  const source = new AppleNotesSource(1000, async () => '{"notes":[],"unreadable":[],"unreadableNotes":[]}');
   const { notes } = await source.fetchNotes();
   assert.deepEqual(notes, []);
 });
 
 test("fetchNotes still parses a normal note array", async () => {
-  const payload = JSON.stringify({ unreadable: [], notes: [
+  const payload = JSON.stringify({ unreadable: [], unreadableNotes: [], notes: [
     {
       id: "n1",
       title: "Hi",
@@ -80,7 +80,7 @@ test("reindex fails with NotesPermissionError on a -1743 denial", async () => {
 });
 
 test("reindex of an empty but authorized library succeeds with total 0", async () => {
-  const indexer = await buildIndexer(new AppleNotesSource(1000, async () => '{"notes":[],"unreadable":[]}'));
+  const indexer = await buildIndexer(new AppleNotesSource(1000, async () => '{"notes":[],"unreadable":[],"unreadableNotes":[]}'));
   const stats = await indexer.reindex();
   assert.equal(stats.added, 0);
   assert.equal(stats.total, 0);
@@ -168,6 +168,38 @@ test("reindex keeps indexed text when a folder's note bodies become unreadable",
     assert.equal(repo.getStoredNote("a")?.text, "x", `full: ${full}`);
     assert.deepEqual(stats.unreadableFolders, ["iCloud/Work"]);
   }
+});
+
+test("the JXA script falls back to the body of single notes and reports those with neither", async () => {
+  const folder = bodyFolder("Mixed", ["a", "b", "c", "d"], () => ["x", null, null, ""], () => ["<p>a</p>", "<p>b</p>", null, null]);
+  const noBodies = bodyFolder("NoBodies", ["e", "f"], () => ["y", null], fail);
+  const { notes, unreadable, unreadableNotes } = await new AppleNotesSource(1000, () =>
+    runScript([{ name: () => "iCloud", folders: () => [folder, noBodies] }]),
+  ).fetchNotes();
+  assert.deepEqual(
+    notes.map((n) => [n.id, n.text, n.isHtml]),
+    [["a", "x", false], ["b", "<p>b</p>", true], ["d", "", false], ["e", "y", false]],
+  );
+  assert.deepEqual(unreadableNotes, ["c", "f"]);
+  assert.deepEqual(unreadable, []);
+});
+
+test("reindex keeps a note that becomes unreadable and still prunes deleted ones", async () => {
+  let folder: unknown = fakeFolder("Work", ["a", "b", "gone"]);
+  const repo = new NotesRepo(openDatabase(":memory:"));
+  const source = new AppleNotesSource(1000, () => runScript([{ name: () => "iCloud", folders: () => [folder] }]));
+  const indexer = await buildIndexer(source, repo);
+  await indexer.reindex();
+
+  folder = bodyFolder("Work", ["a", "b", "new"], () => [null, "x", null], () => [null, null, null]);
+  for (const full of [false, true]) {
+    const stats = await indexer.reindex({ full });
+    assert.equal(repo.getStoredNote("a")?.text, "x", `full: ${full}`);
+    assert.equal(repo.getStoredNote("new"), undefined);
+    assert.equal(stats.unreadableNotes, 2);
+    assert.equal(stats.removed, full ? 1 : 0);
+  }
+  assert.deepEqual([...repo.allIds()], ["a", "b"]);
 });
 
 test("each note is read once, under its real folder rather than a smart folder", async () => {

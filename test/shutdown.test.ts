@@ -134,7 +134,7 @@ test("SIGTERM during a slow osascript read kills it and exits 0 well inside the 
 });
 
 test("closing stdin lets an in-flight reindex_notes call finish and reply", async () => {
-  const s = await runServer({ stub: "sleep 1; echo '{\"notes\":[],\"unreadable\":[]}'" });
+  const s = await runServer({ stub: "sleep 1; echo '{\"notes\":[],\"unreadable\":[],\"unreadableNotes\":[]}'" });
   const send = (m: object) => s.child.stdin!.write(`${JSON.stringify(m)}\n`);
   send({
     jsonrpc: "2.0",

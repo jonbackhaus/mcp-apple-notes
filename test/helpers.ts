@@ -12,11 +12,16 @@ import type { RawNote } from "../src/types.js";
 export class FakeNotesSource implements NotesSource {
   readonly name = "fake";
   unreadable: string[] = [];
+  unreadableNotes: string[] = [];
   constructor(public notes: RawNote[]) {}
   async fetchNotes(options: FetchOptions = {}): Promise<FetchResult> {
     const limit = options.limit ?? 0;
     const all = this.notes.slice();
-    return { notes: limit > 0 ? all.slice(0, limit) : all, unreadable: this.unreadable };
+    return {
+      notes: limit > 0 ? all.slice(0, limit) : all,
+      unreadable: this.unreadable,
+      unreadableNotes: this.unreadableNotes,
+    };
   }
 }
 
