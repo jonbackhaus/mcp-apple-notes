@@ -18,6 +18,7 @@ function run(argv) {
   var Notes = Application('Notes');
   var results = [];
   var unreadable = [];
+  var visited = {};
   var SKIP_FOLDERS = { 'Recently Deleted': true };
 
   function isoOf(d) {
@@ -36,6 +37,13 @@ function run(argv) {
     var fname = '';
     try { fname = folder.name() || ''; } catch (e) {}
     if (SKIP_FOLDERS[fname]) return;
+    // An account lists its nested folders too, so recursion reaches them again.
+    var folderId = null;
+    try { folderId = folder.id(); } catch (e) {}
+    if (folderId !== null) {
+      if (visited[folderId]) return;
+      visited[folderId] = true;
+    }
 
     var ref;
     try { ref = folder.notes; } catch (e) { unreadable.push(accountName + '/' + fname); return; }
@@ -46,6 +54,11 @@ function run(argv) {
       created = ref.creationDate();
       modified = ref.modificationDate();
     } catch (e) { unreadable.push(accountName + '/' + fname); return; }
+    // A smart folder only shows notes that live in other folders, which are read
+    // themselves. Notes has no property for this, but its notes' container differs.
+    try {
+      if (ids.length > 0 && folderId !== null && ref.container()[0].id() !== folderId) return;
+    } catch (e) {}
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
     if (!plains) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
     // Without bodies, returning the notes would overwrite their indexed text with ''.

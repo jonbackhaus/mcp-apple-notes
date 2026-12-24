@@ -170,6 +170,30 @@ test("reindex keeps indexed text when a folder's note bodies become unreadable",
   }
 });
 
+test("each note is read once, under its real folder rather than a smart folder", async () => {
+  const withId = (id: string, folder: ReturnType<typeof fakeFolder>, containerId = id) => ({
+    ...folder,
+    id: () => id,
+    notes: { ...folder.notes, container: () => folder.notes.id().map(() => ({ id: () => containerId })) },
+  });
+  const food = withId("f1", fakeFolder("Food", ["a", "b"]));
+  const parent = withId("f2", fakeFolder("Parent", ["c"], { folders: () => [food] }));
+  const smart = withId("f3", fakeFolder("Smart", ["a", "b"]), "f1");
+  // Notes lists nested folders at the top level too. An unreadable smart folder loses nothing.
+  const smartNoBodies = { ...smart, id: () => "f4", notes: { ...smart.notes, plaintext: fail, body: fail } };
+  const accounts = [{ name: () => "iCloud", folders: () => [parent, smart, food, smartNoBodies] }];
+  const source = new AppleNotesSource(1000, () => runScript(accounts));
+
+  const { notes, unreadable } = await source.fetchNotes();
+  assert.deepEqual(notes.map((n) => [n.id, n.folder]), [["c", "Parent"], ["a", "Food"], ["b", "Food"]]);
+  assert.deepEqual(unreadable, []);
+
+  const indexer = await buildIndexer(source);
+  assert.equal((await indexer.reindex()).added, 3);
+  const again = await indexer.reindex();
+  assert.deepEqual([again.updated, again.unchanged], [0, 3]);
+});
+
 test("fetchNotes rejects empty output instead of reporting an empty library", async () => {
   await assert.rejects(new AppleNotesSource(1000, async () => "").fetchNotes(), /parse/);
 });
