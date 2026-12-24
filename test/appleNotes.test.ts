@@ -12,9 +12,10 @@ import { VectorStore } from "../src/search/vectorStore.js";
  * Build an Indexer wired to a real {@link AppleNotesSource} whose osascript
  * runner is stubbed, so the reindex path can be exercised hermetically.
  */
-async function buildIndexer(source: AppleNotesSource): Promise<Indexer> {
-  const db = openDatabase(":memory:");
-  const repo = new NotesRepo(db);
+async function buildIndexer(
+  source: AppleNotesSource,
+  repo = new NotesRepo(openDatabase(":memory:")),
+): Promise<Indexer> {
   const embeddings = new HashingEmbeddingProvider(256);
   await embeddings.init();
   const vectors = new VectorStore(embeddings.dimensions);
@@ -130,6 +131,43 @@ test("the JXA script reports folders it cannot read and still returns the rest",
   ).fetchNotes();
   assert.deepEqual(notes.map((n) => n.id), ["a", "b", "c"]);
   assert.deepEqual(unreadable, ["iCloud/Locked", "iCloud/NoSubs/*", "Broken/*"]);
+});
+
+/** A folder whose plaintext and body reads can be chosen independently. */
+function bodyFolder(name: string, ids: string[], plaintext: () => unknown, body: () => unknown, subs: unknown[] = []) {
+  const folder = fakeFolder(name, ids, { folders: () => subs });
+  return { ...folder, notes: { ...folder.notes, plaintext, body } };
+}
+
+test("the JXA script omits and reports a folder whose note bodies cannot be read", async () => {
+  const accounts = [
+    {
+      name: () => "iCloud",
+      folders: () => [
+        bodyFolder("NoBodies", ["a"], fail, fail, [fakeFolder("Sub", ["b"])]),
+        bodyFolder("Html", ["c"], fail, () => ["<p>y</p>"]),
+        bodyFolder("Empty", [], fail, fail),
+      ],
+    },
+  ];
+  const { notes, unreadable } = await new AppleNotesSource(1000, () => runScript(accounts)).fetchNotes();
+  assert.deepEqual(notes.map((n) => [n.id, n.text, n.isHtml]), [["b", "x", false], ["c", "<p>y</p>", true]]);
+  assert.deepEqual(unreadable, ["iCloud/NoBodies"]);
+});
+
+test("reindex keeps indexed text when a folder's note bodies become unreadable", async () => {
+  let folder: unknown = fakeFolder("Work", ["a"]);
+  const repo = new NotesRepo(openDatabase(":memory:"));
+  const source = new AppleNotesSource(1000, () => runScript([{ name: () => "iCloud", folders: () => [folder] }]));
+  const indexer = await buildIndexer(source, repo);
+  await indexer.reindex();
+
+  folder = bodyFolder("Work", ["a"], fail, fail);
+  for (const full of [false, true]) {
+    const stats = await indexer.reindex({ full });
+    assert.equal(repo.getStoredNote("a")?.text, "x", `full: ${full}`);
+    assert.deepEqual(stats.unreadableFolders, ["iCloud/Work"]);
+  }
 });
 
 test("fetchNotes rejects empty output instead of reporting an empty library", async () => {
