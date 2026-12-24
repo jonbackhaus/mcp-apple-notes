@@ -84,3 +84,6 @@ _Add a brief overview of your project architecture_
 - Never index or return a password-protected note's text, even if Notes returns it: title only.
 - Anything cached in memory from the index must be keyed on `NotesRepo.generation`, which also changes when another process writes.
 - Changes to embeddings or shutdown also need a check against the real model; the test suite cannot catch those failures.
+- Empty, null or missing data from Notes, the model cache or a tool is a failure until shown otherwise. Report it; never write or prune on it.
+- Before fixing a guard or a removal, list every read, write, delete and cache path it must cover.
+- Changes to `JXA_SCRIPT` also need a run on the real Notes library: ask Jonathan first, use a temp DB and `EMBEDDINGS_PROVIDER=hash`, print counts only, then delete the DB.
