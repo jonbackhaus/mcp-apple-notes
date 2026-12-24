@@ -157,7 +157,7 @@ test("fallback hashing keeps real embeddings another process stores during its f
   );
   t.mock.method(source, "fetchNotes", async () => {
     await other.reindex();
-    return { notes: sampleNotes(), unreadable: [] };
+    return { notes: sampleNotes(), unreadable: [], unreadableNotes: [] };
   });
   const fallback = new HashingEmbeddingProvider(256, true);
   const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));
@@ -176,7 +176,7 @@ test("fallback hashing does not prune real embeddings stored during a fetch that
   );
   t.mock.method(source, "fetchNotes", async () => {
     await other.reindex();
-    return { notes: [], unreadable: [] };
+    return { notes: [], unreadable: [], unreadableNotes: [] };
   });
   const fallback = new HashingEmbeddingProvider(256, true);
   const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));

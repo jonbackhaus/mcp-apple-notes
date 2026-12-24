@@ -11,6 +11,8 @@ export interface FetchResult {
   notes: RawNote[];
   /** Folders or accounts that failed to read; their notes may be missing from `notes`. */
   unreadable: string[];
+  /** Ids of single notes whose text could not be read. They are not in `notes`. */
+  unreadableNotes: string[];
 }
 
 /**

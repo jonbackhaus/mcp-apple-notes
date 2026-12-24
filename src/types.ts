@@ -54,6 +54,8 @@ export interface ReindexStats {
   total: number;
   /** Folders that could not be read. When any are listed, nothing was pruned. */
   unreadableFolders: string[];
+  /** Notes whose text could not be read. Any already in the index were left as they were. */
+  unreadableNotes: number;
   embeddingModel: string;
   durationMs: number;
 }

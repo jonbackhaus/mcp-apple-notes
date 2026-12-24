@@ -18,6 +18,7 @@ function run(argv) {
   var Notes = Application('Notes');
   var results = [];
   var unreadable = [];
+  var unreadableNotes = [];
   var visited = {};
   var SKIP_FOLDERS = { 'Recently Deleted': true };
 
@@ -60,7 +61,10 @@ function run(argv) {
       if (ids.length > 0 && folderId !== null && ref.container()[0].id() !== folderId) return;
     } catch (e) {}
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
-    if (!plains) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
+    // A bulk read can succeed and still hold no value for a single note.
+    var missing = !plains;
+    for (var p = 0; !missing && p < ids.length; p++) missing = plains[p] == null;
+    if (missing) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
     // Without bodies, returning the notes would overwrite their indexed text with ''.
     if (ids.length > 0 && !plains && !bodies) { unreadable.push(accountName + '/' + fname); ids = []; }
 
@@ -73,6 +77,9 @@ function run(argv) {
       } else if (bodies && bodies[i] != null) {
         text = String(bodies[i]);
         isHtml = true;
+      } else {
+        unreadableNotes.push(String(ids[i]));
+        continue;
       }
       results.push({
         id: String(ids[i]),
@@ -111,7 +118,7 @@ function run(argv) {
     for (var f = 0; f < folders.length; f++) processFolder(folders[f], acctName);
   }
 
-  return JSON.stringify({ notes: results, unreadable: unreadable });
+  return JSON.stringify({ notes: results, unreadable: unreadable, unreadableNotes: unreadableNotes });
 }
 `;
 
@@ -179,7 +186,11 @@ export class AppleNotesSource implements NotesSource {
       throw this.translateError(sentinelError);
     }
     const result = parsed as FetchResult | null;
-    if (!Array.isArray(result?.notes) || !Array.isArray(result.unreadable)) {
+    if (
+      !Array.isArray(result?.notes) ||
+      !Array.isArray(result.unreadable) ||
+      !Array.isArray(result.unreadableNotes)
+    ) {
       throw new Error("osascript did not return the expected notes JSON");
     }
     logger.info("Apple Notes returned notes", { count: result.notes.length });

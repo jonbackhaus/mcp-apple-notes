@@ -76,13 +76,19 @@ export class Indexer {
     const limit = options.limit ?? 0;
 
     const existing = this.repo.fingerprints();
-    const { notes: raw, unreadable } = await this.source.fetchNotes({ limit });
+    const { notes: raw, unreadable, unreadableNotes } = await this.source.fetchNotes({ limit });
     if (unreadable.length > 0) {
       logger.warn("Some Notes folders could not be read; notes missing from this read are kept", {
         folders: unreadable,
       });
     }
-    const seen = new Set<string>();
+    if (unreadableNotes.length > 0) {
+      logger.warn("Some notes could not be read; any already indexed are kept as they were", {
+        count: unreadableNotes.length,
+      });
+    }
+    // Unreadable notes still exist in Notes, so they must not be pruned.
+    const seen = new Set<string>(unreadableNotes);
 
     interface Pending {
       base: Omit<NoteUpsert, "embedding" | "embeddingModel">;
@@ -198,6 +204,7 @@ export class Indexer {
       removed,
       total: this.repo.count(),
       unreadableFolders: unreadable,
+      unreadableNotes: unreadableNotes.length,
       embeddingModel: this.embeddings.id,
       durationMs: Date.now() - startedAt,
     };
