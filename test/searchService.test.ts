@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { openDatabase } from "../src/db/database.js";
 import { NotesRepo } from "../src/db/notesRepo.js";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
 import { Indexer } from "../src/search/indexer.js";
 import { SearchService, type TagMatch } from "../src/search/searchService.js";
 import { VectorStore } from "../src/search/vectorStore.js";
-import type { SearchResult } from "../src/types.js";
+import type { RawNote, SearchResult } from "../src/types.js";
 import { normalizeBoundary } from "../src/search/searchService.js";
 import { buildTestServices, FakeNotesSource, sampleNotes } from "./helpers.js";
 
@@ -27,32 +27,52 @@ test("searchTitle tolerates typos", async () => {
   assert.ok(hits[0]!.score !== undefined);
 });
 
-test("searchTitle returns what another process has since written to the index", async (t) => {
+/** Opens connections to one index file, each with its own caches, as separate servers have. */
+async function sharedIndex(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "notes-shared-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const embeddings = new HashingEmbeddingProvider(256);
   await embeddings.init();
-  const [note] = sampleNotes();
-  const open = (source: FakeNotesSource) => {
+  return (notes: RawNote[]) => {
     const db = openDatabase(join(dir, "index.db"));
     t.after(() => db.close());
     const repo = new NotesRepo(db);
     const vectors = new VectorStore(256);
     return {
-      indexer: new Indexer(source, repo, embeddings, vectors),
+      indexer: new Indexer(new FakeNotesSource(notes), repo, embeddings, vectors),
       search: new SearchService(repo, embeddings, vectors),
     };
   };
-  const a = open(new FakeNotesSource([note!]));
+}
+
+test("searchTitle returns what another process has since written to the index", async (t) => {
+  const open = await sharedIndex(t);
+  const [note] = sampleNotes();
+  const a = open([note!]);
   await a.indexer.reindex();
   assert.match(a.search.searchTitle("Grocery")[0]!.snippet, /milk/);
 
   const locked = { ...note!, text: "", locked: true };
   const added = { ...note!, id: "new", title: "Zebra" };
-  await open(new FakeNotesSource([locked, added])).indexer.reindex();
+  await open([locked, added]).indexer.reindex();
   const [hit] = a.search.searchTitle("Grocery");
   assert.deepEqual([hit?.id, hit?.snippet, hit?.tags], ["n1", "", []]);
   assert.equal(a.search.searchTitle("Zebra")[0]?.id, "new");
+});
+
+test("searchSemantic uses embeddings another process has since written to the index", async (t) => {
+  const open = await sharedIndex(t);
+  const [note, , pasta] = sampleNotes();
+  const a = open([note!]);
+  await a.indexer.reindex();
+  const query = "buy milk eggs bread and coffee";
+  const [before] = await a.search.searchSemantic(query);
+
+  await open([{ ...note!, text: "", locked: true }, pasta!]).indexer.reindex();
+  assert.equal(a.search.status().vectorCount, 2);
+  const after = (await a.search.searchSemantic(query)).find((hit) => hit.id === "n1");
+  assert.ok(after!.score! < before!.score!, "still matches on the removed text");
+  assert.equal((await a.search.searchSemantic("boil pasta with tomato sauce"))[0]?.id, "n3");
 });
 
 test("searchTags matches any/all", async () => {
