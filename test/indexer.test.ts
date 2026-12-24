@@ -165,3 +165,21 @@ test("fallback hashing keeps real embeddings another process stores during its f
   assert.equal(services.repo.allEmbeddings("transformers:test").length, 4);
   assert.equal(services.repo.metaGet("embedding_model"), "transformers:test");
 });
+
+test("fallback hashing does not prune real embeddings stored during a fetch that returns nothing", async (t) => {
+  const { services, source } = await buildTestServices();
+  await services.indexer.reindex();
+  const real = new HashingEmbeddingProvider(384);
+  Object.defineProperty(real, "id", { value: "transformers:test" });
+  const other = new Indexer(
+    new FakeNotesSource(sampleNotes()), services.repo, real, new VectorStore(384),
+  );
+  t.mock.method(source, "fetchNotes", async () => {
+    await other.reindex();
+    return [];
+  });
+  const fallback = new HashingEmbeddingProvider(256, true);
+  const indexer = new Indexer(source, services.repo, fallback, new VectorStore(256));
+  await assert.rejects(indexer.reindex({ full: true }), /Reindex refused.*transformers:test/);
+  assert.equal(services.repo.allEmbeddings("transformers:test").length, 4);
+});

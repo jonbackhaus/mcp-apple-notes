@@ -164,13 +164,23 @@ export class NotesRepo {
     return [...byId.values()].sort((a, b) => a.rid - b.rid);
   }
 
-  deleteByIds(ids: string[]): number {
+  /** Delete notes and their tags. `beforeWrite` works as in {@link upsert}. */
+  deleteByIds(ids: string[], beforeWrite?: () => void): number {
     if (ids.length === 0) return 0;
     const placeholders = ids.map(() => "?").join(",");
-    const stmt = this.db.prepare(`DELETE FROM notes WHERE id IN (${placeholders})`);
-    const info = stmt.run(...ids);
+    let changes: number;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      beforeWrite?.();
+      const info = this.db.prepare(`DELETE FROM notes WHERE id IN (${placeholders})`).run(...ids);
+      changes = Number(info.changes);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
     this.touch();
-    return Number(info.changes);
+    return changes;
   }
 
   fingerprints(): Map<string, NoteFingerprint> {

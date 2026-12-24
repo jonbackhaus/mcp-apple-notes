@@ -164,7 +164,8 @@ export class Indexer {
       if (full && limit === 0) {
         const toRemove = [...existing.keys()].filter((id) => !seen.has(id));
         if (toRemove.length > 0) {
-          removed = this.repo.deleteByIds(toRemove);
+          // Reached with no upsert, and so no check, if the source returned no notes.
+          removed = this.repo.deleteByIds(toRemove, () => this.assertKeepsSemanticEmbeddings());
         }
       }
     } catch (err) {
