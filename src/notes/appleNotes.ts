@@ -48,6 +48,8 @@ function run(argv) {
     } catch (e) { unreadable.push(accountName + '/' + fname); return; }
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
     if (!plains) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
+    // Without bodies, returning the notes would overwrite their indexed text with ''.
+    if (ids.length > 0 && !plains && !bodies) { unreadable.push(accountName + '/' + fname); ids = []; }
 
     for (var i = 0; i < ids.length; i++) {
       if (limit > 0 && results.length >= limit) return;
