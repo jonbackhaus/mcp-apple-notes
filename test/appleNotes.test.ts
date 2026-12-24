@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { openDatabase } from "../src/db/database.js";
@@ -106,6 +109,7 @@ function fakeFolder(name: string, ids: string[], overrides: object = {}) {
       creationDate: each(new Date(0)),
       modificationDate: each(new Date(0)),
       plaintext: each("x"),
+      passwordProtected: each(false),
     },
     folders: () => [],
     ...overrides,
@@ -200,6 +204,52 @@ test("reindex keeps a note that becomes unreadable and still prunes deleted ones
     assert.equal(stats.removed, full ? 1 : 0);
   }
   assert.deepEqual([...repo.allIds()], ["a", "b"]);
+});
+
+/** A folder of notes that share one text, where `locked` says which are password-protected. */
+function lockableFolder(ids: string[], text: string, locked: () => unknown) {
+  const folder = bodyFolder("Work", ids, () => ids.map(() => text), () => ids.map(() => text));
+  return { ...folder, notes: { ...folder.notes, passwordProtected: locked } };
+}
+
+test("the JXA script returns locked notes by title only, even while they can be read", async () => {
+  const folders = [
+    lockableFolder(["a", "b"], "secret", () => [true, false]),
+    lockableFolder(["c", "d"], "", () => [true, false]),
+    lockableFolder(["e"], "secret", fail),
+  ];
+  const { notes, unreadable, unreadableNotes } = await new AppleNotesSource(1000, () =>
+    runScript([{ name: () => "iCloud", folders: () => folders }]),
+  ).fetchNotes();
+  assert.deepEqual(
+    notes.map((n) => [n.id, n.title, n.text, n.locked]),
+    [["a", "t", "", true], ["b", "t", "secret", false], ["c", "t", "", true], ["d", "t", "", false]],
+  );
+  assert.deepEqual(unreadableNotes, []);
+  assert.deepEqual(unreadable, ["iCloud/Work"]);
+});
+
+test("reindex removes a note's text from the index file once the note is locked", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notes-locked-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "index.db");
+  const secret = "xyzzy-secret #hidden";
+  let folder = lockableFolder(["a"], secret, () => [false]);
+  const db = openDatabase(file);
+  const repo = new NotesRepo(db);
+  const source = new AppleNotesSource(1000, () => runScript([{ name: () => "iCloud", folders: () => [folder] }]));
+  const indexer = await buildIndexer(source, repo);
+  assert.equal((await indexer.reindex()).lockedNotes, 0);
+  assert.equal(repo.getStoredNote("a")?.text, secret);
+
+  folder = lockableFolder(["a"], "", () => [true]);
+  const stats = await indexer.reindex();
+  assert.deepEqual([stats.lockedNotes, stats.updated, stats.unreadableNotes], [1, 1, 0]);
+  const stored = repo.getStoredNote("a");
+  assert.deepEqual([stored?.title, stored?.text, stored?.snippet, stored?.tags], ["t", "", "", []]);
+  assert.equal((await indexer.reindex()).unchanged, 1);
+  db.close();
+  assert.equal(readFileSync(file).includes("xyzzy"), false);
 });
 
 test("each note is read once, under its real folder rather than a smart folder", async () => {

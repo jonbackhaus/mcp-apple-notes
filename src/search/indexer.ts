@@ -205,6 +205,7 @@ export class Indexer {
       total: this.repo.count(),
       unreadableFolders: unreadable,
       unreadableNotes: unreadableNotes.length,
+      lockedNotes: raw.filter((note) => note.locked).length,
       embeddingModel: this.embeddings.id,
       durationMs: Date.now() - startedAt,
     };

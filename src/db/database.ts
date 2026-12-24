@@ -16,6 +16,8 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
+  // Overwrite removed text, such as that of a note since locked, in the file too.
+  db.exec("PRAGMA secure_delete = ON;");
   applySchema(db);
   syncNoteTags(db);
   return db;
