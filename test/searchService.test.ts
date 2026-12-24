@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { openDatabase } from "../src/db/database.js";
 import { NotesRepo } from "../src/db/notesRepo.js";
 import { HashingEmbeddingProvider } from "../src/embeddings/hashing.js";
+import { Indexer } from "../src/search/indexer.js";
 import { SearchService, type TagMatch } from "../src/search/searchService.js";
 import { VectorStore } from "../src/search/vectorStore.js";
 import type { SearchResult } from "../src/types.js";
 import { normalizeBoundary } from "../src/search/searchService.js";
-import { buildTestServices } from "./helpers.js";
+import { buildTestServices, FakeNotesSource, sampleNotes } from "./helpers.js";
 
 async function indexedServices() {
   const harness = await buildTestServices();
@@ -21,6 +25,34 @@ test("searchTitle tolerates typos", async () => {
   assert.ok(hits.length >= 1);
   assert.equal(hits[0]!.id, "n1");
   assert.ok(hits[0]!.score !== undefined);
+});
+
+test("searchTitle returns what another process has since written to the index", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "notes-shared-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const embeddings = new HashingEmbeddingProvider(256);
+  await embeddings.init();
+  const [note] = sampleNotes();
+  const open = (source: FakeNotesSource) => {
+    const db = openDatabase(join(dir, "index.db"));
+    t.after(() => db.close());
+    const repo = new NotesRepo(db);
+    const vectors = new VectorStore(256);
+    return {
+      indexer: new Indexer(source, repo, embeddings, vectors),
+      search: new SearchService(repo, embeddings, vectors),
+    };
+  };
+  const a = open(new FakeNotesSource([note!]));
+  await a.indexer.reindex();
+  assert.match(a.search.searchTitle("Grocery")[0]!.snippet, /milk/);
+
+  const locked = { ...note!, text: "", locked: true };
+  const added = { ...note!, id: "new", title: "Zebra" };
+  await open(new FakeNotesSource([locked, added])).indexer.reindex();
+  const [hit] = a.search.searchTitle("Grocery");
+  assert.deepEqual([hit?.id, hit?.snippet, hit?.tags], ["n1", "", []]);
+  assert.equal(a.search.searchTitle("Zebra")[0]?.id, "new");
 });
 
 test("searchTags matches any/all", async () => {

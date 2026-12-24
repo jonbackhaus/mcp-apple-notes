@@ -39,7 +39,9 @@ export class SearchService {
   searchTitle(query: string, limit = 20): SearchResult[] {
     const trimmed = query.trim();
     if (!trimmed) return [];
-    return this.fuzzy.search(trimmed, limit, this.repo.allResults(), this.repo.generation);
+    // Read the generation first: a write in between then causes a rebuild next time.
+    const generation = this.repo.generation;
+    return this.fuzzy.search(trimmed, limit, this.repo.allResults(), generation);
   }
 
   /** Match notes by their extracted hashtags. */

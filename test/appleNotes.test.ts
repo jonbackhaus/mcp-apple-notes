@@ -252,6 +252,25 @@ test("reindex removes a note's text from the index file once the note is locked"
   assert.equal(readFileSync(file).includes("xyzzy"), false);
 });
 
+test("reindex removes a locked note's text even if its folder's contents cannot be read", async () => {
+  const noContents = (ids: string[], locked: boolean[]) => {
+    const folder = lockableFolder(ids, "", () => locked);
+    return { ...folder, notes: { ...folder.notes, plaintext: fail, body: fail } };
+  };
+  let folders: unknown[] = [fakeFolder("Work", ["a", "b"]), fakeFolder("Work", ["c"])];
+  const repo = new NotesRepo(openDatabase(":memory:"));
+  const source = new AppleNotesSource(1000, () => runScript([{ name: () => "iCloud", folders: () => folders }]));
+  const indexer = await buildIndexer(source, repo);
+  await indexer.reindex();
+
+  // The second folder holds only locked notes, so nothing in it went unread.
+  folders = [noContents(["a", "b"], [true, false]), noContents(["c"], [true])];
+  const stats = await indexer.reindex({ full: true });
+  assert.deepEqual(["a", "b", "c"].map((id) => repo.getStoredNote(id)?.text), ["", "x", ""]);
+  assert.deepEqual(stats.unreadableFolders, ["iCloud/Work"]);
+  assert.deepEqual([stats.lockedNotes, stats.unreadableNotes, stats.removed], [2, 0, 0]);
+});
+
 test("each note is read once, under its real folder rather than a smart folder", async () => {
   const withId = (id: string, folder: ReturnType<typeof fakeFolder>, containerId = id) => ({
     ...folder,
