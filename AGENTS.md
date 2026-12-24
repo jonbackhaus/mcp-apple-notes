@@ -134,11 +134,7 @@ npm run typecheck
 npm test            # builds, then runs the hermetic suite (no Notes, network or model)
 ```
 
-No CI runs these: run both on the pushed branch before merging.
-
-The Graphify review is the only PR check. It can take a minute to appear and up
-to about 25 to finish. Wait for it and read its result before merging; "neutral"
-can mean it never finished (comment `@graphify review` to re-run it).
+There is no CI: run both on the pushed branch before merging.
 
 Entire (`entire[bot]`) adds a link to the PR's Trail to each PR description, e.g.
 https://entire.com/gh/jonbackhaus/-/trails/7/changes/mcp-apple-notes/5 for PR #5.
