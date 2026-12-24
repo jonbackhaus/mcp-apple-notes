@@ -58,15 +58,22 @@ function rowToResult(row: NoteRow): SearchResult {
 
 /**
  * Data gateway over the `notes` table. Owns an in-memory `generation` counter
- * that increments on every write so caches (fuzzy index, vector store) can
- * cheaply detect staleness.
+ * that increments on every write, by this or another connection, so caches
+ * (fuzzy index, vector store) can cheaply detect staleness.
  */
 export class NotesRepo {
   private generationValue = 0;
+  private dataVersion: number | undefined;
 
   constructor(private readonly db: DatabaseSync) {}
 
   get generation(): number {
+    // SQLite changes data_version when another connection commits, not for our own writes.
+    const row = this.db.prepare("PRAGMA data_version").get() as unknown as { data_version: number };
+    if (this.dataVersion !== row.data_version) {
+      this.dataVersion = row.data_version;
+      this.touch();
+    }
     return this.generationValue;
   }
 

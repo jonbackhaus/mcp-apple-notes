@@ -63,11 +63,13 @@ function run(argv) {
     } catch (e) {}
     try { plains = ref.plaintext(); } catch (e) { plains = null; }
     // A bulk read can succeed and still hold no value for a single note.
-    var missing = !plains;
-    for (var p = 0; !missing && p < ids.length; p++) missing = plains[p] == null && !locked[p];
+    // Locked notes need no text, so they are returned even if no text can be read.
+    var missing = false;
+    for (var p = 0; !missing && p < ids.length; p++) missing = !locked[p] && (!plains || plains[p] == null);
     if (missing) { try { bodies = ref.body(); } catch (e) { bodies = null; } }
     // Without bodies, returning the notes would overwrite their indexed text with ''.
-    if (ids.length > 0 && !plains && !bodies) { unreadable.push(accountName + '/' + fname); ids = []; }
+    var noText = missing && !plains && !bodies;
+    if (noText) unreadable.push(accountName + '/' + fname);
 
     for (var i = 0; i < ids.length; i++) {
       if (limit > 0 && results.length >= limit) return;
@@ -82,7 +84,7 @@ function run(argv) {
         text = String(bodies[i]);
         isHtml = true;
       } else {
-        unreadableNotes.push(String(ids[i]));
+        if (!noText) unreadableNotes.push(String(ids[i]));
         continue;
       }
       results.push({
