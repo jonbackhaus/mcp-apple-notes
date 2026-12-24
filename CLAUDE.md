@@ -80,4 +80,5 @@ _Add a brief overview of your project architecture_
 - Never call `process.exit()` once an embedding model may be loaded; onnxruntime-node aborts. Dispose the provider and set `process.exitCode`.
 - In server mode stdout carries only MCP JSON-RPC. Log through `src/logger.ts` (stderr).
 - For manual runs, never use the real index: set `APPLE_NOTES_MCP_DB` to a temp file, put a stub `osascript` first on `PATH`, and point `APPLE_NOTES_MCP_MODEL_CACHE` at a copy of the model cache.
+- Several servers and the CLI write to one index. If a write depends on a check, do the check inside the same `BEGIN IMMEDIATE` transaction (see `beforeWrite` in `src/db/notesRepo.ts`).
 - Changes to embeddings or shutdown also need a check against the real model; the test suite cannot catch those failures.
