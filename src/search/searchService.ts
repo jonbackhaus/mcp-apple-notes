@@ -28,12 +28,23 @@ export interface IndexStatus {
  */
 export class SearchService {
   private readonly fuzzy = new FuzzyTitleIndex();
+  private vectorsLoadedFor = -1;
 
   constructor(
     private readonly repo: NotesRepo,
     private readonly embeddings: EmbeddingProvider,
     private readonly vectors: VectorStore,
   ) {}
+
+  /** The vector store, reloaded first if the index has changed, by any process, since last time. */
+  private currentVectors(): VectorStore {
+    const generation = this.repo.generation;
+    if (this.vectorsLoadedFor !== generation) {
+      this.vectors.load(this.repo.allEmbeddings(this.embeddings.id));
+      this.vectorsLoadedFor = generation;
+    }
+    return this.vectors;
+  }
 
   /** Fuzzy match against note titles. */
   searchTitle(query: string, limit = 20): SearchResult[] {
@@ -72,7 +83,7 @@ export class SearchService {
     if (!trimmed) return [];
     const [vector] = await this.embeddings.embed([trimmed]);
     if (!vector) return [];
-    const hits = this.vectors.search(vector, limit);
+    const hits = this.currentVectors().search(vector, limit);
     const results: SearchResult[] = [];
     for (const hit of hits) {
       const note = this.repo.getResult(hit.id);
@@ -109,7 +120,7 @@ export class SearchService {
   status(): IndexStatus {
     return {
       totalNotes: this.repo.count(),
-      vectorCount: this.vectors.size,
+      vectorCount: this.currentVectors().size,
       embeddingModel: this.repo.metaGet("embedding_model") ?? this.embeddings.id,
       lastReindex: this.repo.metaGet("last_reindex") ?? null,
     };
