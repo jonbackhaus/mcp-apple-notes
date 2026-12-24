@@ -6,6 +6,13 @@ export interface FetchOptions {
   limit?: number;
 }
 
+/** What a fetch returned, and what it could not read. */
+export interface FetchResult {
+  notes: RawNote[];
+  /** Folders or accounts that failed to read; their notes may be missing from `notes`. */
+  unreadable: string[];
+}
+
 /**
  * Abstraction over "somewhere notes come from". The real implementation reads
  * Apple Notes via osascript; tests inject an in-memory fake.
@@ -14,5 +21,5 @@ export interface NotesSource {
   /** Human-readable name of the source, for diagnostics. */
   readonly name: string;
   /** Fetch all available notes (optionally capped). */
-  fetchNotes(options?: FetchOptions): Promise<RawNote[]>;
+  fetchNotes(options?: FetchOptions): Promise<FetchResult>;
 }
