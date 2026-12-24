@@ -50,7 +50,7 @@ MCP client ◀── stdio JSON-RPC ── MCP server ── SearchService ◀�
 ## Requirements
 
 - macOS with the Notes app
-- Node.js ≥ 22.5 (for built-in `node:sqlite`)
+- Node.js ≥ 22.13 (for built-in `node:sqlite`)
 - **Automation permission**: the first reindex asks macOS for permission to
   control Notes. Approve it (or grant it under *System Settings → Privacy &
   Security → Automation*). Without it, `reindex_notes` returns a clear error.
