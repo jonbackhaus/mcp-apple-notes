@@ -65,7 +65,8 @@ npm run typecheck
 npm test            # builds, then runs the hermetic suite (no Notes, network or model)
 ```
 
-There is no CI: run both on the pushed branch before merging.
+CI (`.github/workflows/ci.yml`) runs the suite on macOS for every PR, on the oldest
+supported Node and a current one. It cannot catch real-Notes or real-model failures.
 
 Entire (`entire[bot]`) adds a link to the PR's Trail to each PR description, e.g.
 https://entire.com/gh/jonbackhaus/-/trails/7/changes/mcp-apple-notes/5 for PR #5.
